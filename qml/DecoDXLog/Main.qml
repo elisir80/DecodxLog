@@ -1367,6 +1367,7 @@ RoundedWindow {
         else if (what[0] === "qslcostrepairprobe") Qt.callLater(() => awardsDialog.probeQslCostRepair())
         else if (what[0] === "dxccfacetprobe") Qt.callLater(() => awardsDialog.probeDxccFacet())
         else if (what[0] === "dxccsortprobe" && bulkTestProbeAllowed) Qt.callLater(() => awardsDialog.probeDxccSort())
+        else if (what[0] === "awardmissingprobe" && bulkTestProbeAllowed) Qt.callLater(() => awardsDialog.probeMissingAwards())
         else if (what[0] === "satdxccfacetprobe") Qt.callLater(() => awardsDialog.probeSatelliteDxccFacet())
         else if (what[0] === "customcollisionprobe") Qt.callLater(() => {
             const common = {call:"K1ABC", date:"2026-11-30", time:"12:00", band:"20m", mode:"CW"}

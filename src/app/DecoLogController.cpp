@@ -3880,8 +3880,10 @@ QStringList DecoLogController::awardBands() const
 
 bool DecoLogController::awardHasMissing(const QString& awardId) const
 {
-    return awardId == QLatin1String("dxcc") || awardId == QLatin1String("dxcc_sat") || awardId == QLatin1String("ft2") || awardId == QLatin1String("waz")
-        || awardId == QLatin1String("was");
+    return awardId == QLatin1String("dxcc") || awardId == QLatin1String("dxcc_sat") || awardId == QLatin1String("ft2")
+        || awardId == QLatin1String("waac") || awardId == QLatin1String("wac") || awardId == QLatin1String("waz")
+        || awardId == QLatin1String("was") || awardId == QLatin1String("waip") || awardId == QLatin1String("wair")
+        || awardId == QLatin1String("waja") || awardId == QLatin1String("ajd");
 }
 
 QVariantList DecoLogController::awardBandTotals(const QString& awardId) const
@@ -4326,6 +4328,15 @@ QVariantList DecoLogController::awardItems(const QString& awardId, const QString
         if (awardId == QLatin1String("dxcc") || awardId == QLatin1String("dxcc_sat") || awardId == QLatin1String("ft2")) {
             for (const DxccEntity& e : m_countries.entities())
                 missing(QString::number(e.dxcc), e.name);
+        } else if (awardId == QLatin1String("waac")) {
+            for (const DxccEntity& e : m_countries.entities())
+                if (e.continent.trimmed().toUpper() == QLatin1String("AF"))
+                    missing(QString::number(e.dxcc), e.name);
+        } else if (awardId == QLatin1String("wac")) {
+            const auto& continents = awards::continents();
+            for (auto it = continents.cbegin(); it != continents.cend(); ++it)
+                if (it.key() != QLatin1String("AN"))
+                    missing(it.key(), it.value());
         } else if (awardId == QLatin1String("waz")) {
             for (int zone = 1; zone <= 40; ++zone)
                 missing(QString::number(zone), QString());
@@ -4333,6 +4344,16 @@ QVariantList DecoLogController::awardItems(const QString& awardId, const QString
             const auto& states = awards::usStates();
             for (auto it = states.cbegin(); it != states.cend(); ++it)
                 missing(it.key(), it.value());
+        } else if (awardId == QLatin1String("waip") || awardId == QLatin1String("waja")) {
+            const auto& entries = awardId == QLatin1String("waip") ? awards::italianProvinces() : awards::japanPrefectures();
+            for (auto it = entries.cbegin(); it != entries.cend(); ++it)
+                missing(it.key(), it.value());
+        } else if (awardId == QLatin1String("wair")) {
+            for (const QString& region : awards::italianRegionNames())
+                missing(region, region);
+        } else if (awardId == QLatin1String("ajd")) {
+            for (int district = 0; district < 10; ++district)
+                missing(QString::number(district), QString());
         }
         return out;
     }

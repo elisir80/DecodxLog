@@ -171,6 +171,29 @@ DialogFrame {
     }
 
     function probeImmediateTransferSort(value) { awardSortSettings.dxccOrder = value }
+    function probeMissingAwards() {
+        openAt("waac")
+        Qt.callLater(() => {
+            const ids = ["waac", "wac", "waz", "was", "waip", "wair", "waja", "ajd"]
+            for (const id of ids) {
+                const all = decolog.awardItems(id, "", "all")
+                const missing = decolog.awardItems(id, "", "missing")
+                console.log("PROBE missing " + id + " enabled=" + decolog.awardHasMissing(id)
+                            + " worked=" + all.length + " missing=" + missing.length)
+            }
+            view = "missing"
+            console.log("PROBE missing ui=" + (effectiveView === "missing") + " rows=" + items.length)
+            const error = decolog.logManualQso({call:"ZS6ABC", date:"2026-01-01", time:"12:00", band:"20m", mode:"CW"})
+            console.log("PROBE missing insert error=" + error)
+            awardMissingProbeTimer.start()
+        })
+    }
+    Timer { id: awardMissingProbeTimer; interval: 2500; onTriggered: {
+        const all = decolog.awardItems("waac", "", "all")
+        const missing = decolog.awardItems("waac", "", "missing")
+        console.log("PROBE missing waac afterQso worked=" + all.length + " missing=" + missing.length
+                    + " southAfricaMissing=" + missing.some(r => r.key === "462"))
+    } }
     function probeImmediateTransferPlanner(second) { plannerSettings.goalsJson = second ? '["waz"]' : '["dxcc"]' }
 
     function probeDxccSort() {
