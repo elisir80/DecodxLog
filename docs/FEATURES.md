@@ -1,4 +1,4 @@
-# DecoDXLog 1.17.89 — funzioni / features
+# DecoDXLog 1.17.90 — funzioni / features
 
 Ogni voce è in italiano e in inglese: *italiano* / *English*.
 Quello che manca è in fondo.

@@ -1741,7 +1741,7 @@
     </message>
     <message>
         <source>VUCC</source>
-        <translation>VUCCC</translation>
+        <translation>VUCC</translation>
     </message>
     <message>
         <source>VUCC category</source>
@@ -17964,7 +17964,7 @@ Richiesta %8</translation>
     </message>
     <message>
         <source>VUCC</source>
-        <translation>VUCCC</translation>
+        <translation>VUCC</translation>
     </message>
     <message>
         <source>Marathon</source>
