@@ -68,6 +68,7 @@ Item {
             model: decolog.freeDvReporter
             ScrollBar.vertical: PanelScrollBar {}
             delegate: Rectangle {
+                required property int index
                 required property string callsign
                 required property string grid
                 required property real frequencyMHz
