@@ -12,6 +12,7 @@
 #include "core/CwKeyer.h"
 #include "core/WinKeyer.h"
 #include "core/RigControl.h"
+#include "core/CatSerialDefaults.h"
 #include "core/TciControl.h"
 #include "core/FlrigControl.h"
 #include "core/OmniRigControl.h"
@@ -30,6 +31,8 @@
 #include <QVariantList>
 #include <QVariantMap>
 #include <functional>
+
+namespace decolog::core::cat { class BaudProbe; }
 
 namespace decolog::app {
 
@@ -146,6 +149,14 @@ class RigController : public QObject {
     Q_PROPERTY(bool leaveDecodiumPort READ leaveDecodiumPort WRITE setLeaveDecodiumPort NOTIFY changed)
     Q_PROPERTY(int rigModel READ rigModel WRITE setRigModel NOTIFY changed)
     Q_PROPERTY(int baud READ baud WRITE setBaud NOTIFY changed)
+    Q_PROPERTY(QString serialDefaultsSummary READ serialDefaultsSummary NOTIFY changed)
+    Q_PROPERTY(QString baudRateWarning READ baudRateWarning NOTIFY changed)
+    Q_PROPERTY(bool forceDtrAvailable READ forceDtrAvailable NOTIFY changed)
+    Q_PROPERTY(bool forceRtsAvailable READ forceRtsAvailable NOTIFY changed)
+    Q_PROPERTY(QString dtrOwner READ dtrOwner NOTIFY changed)
+    Q_PROPERTY(QString rtsOwner READ rtsOwner NOTIFY changed)
+    Q_PROPERTY(bool checkingBaud READ checkingBaud NOTIFY stateChanged)
+    Q_PROPERTY(QString serialSearchStatus READ serialSearchStatus NOTIFY stateChanged)
     // I parametri della seriale non sono universali: serialCapabilities viene
     // letto da `rigctld -L` per il modello Hamlib scelto e la UI mostra solo
     // quelli che quel backend dichiara di saper configurare.
@@ -193,7 +204,7 @@ public:
     void setEnabled(bool on);
     QString host() const { return m_host; }
     void setHost(const QString& host);
-    int port() const { return m_port; }
+    int port() const { return m_link == QLatin1String("serial") && m_localPort ? m_localPort : m_port; }
     void setPort(int port);
     bool connected() const { return m_rig->connected(); }
     QString status() const { return m_rig->status(); }
@@ -366,6 +377,17 @@ public:
     void setRigModel(int model);
     int baud() const { return m_baud; }
     void setBaud(int baud);
+    QString serialDefaultsSummary() const;
+    QString baudRateWarning() const;
+    QString dtrOwner() const;
+    QString rtsOwner() const;
+    bool forceDtrAvailable() const { return dtrOwner().isEmpty(); }
+    bool forceRtsAvailable() const { return rtsOwner().isEmpty(); }
+    QString serialSearchStatus() const;
+    bool checkingBaud() const { return m_baudProbe && !probing(); }
+    Q_INVOKABLE void resetSerialDefaults();
+    Q_INVOKABLE void cancelSerialSearch();
+    Q_INVOKABLE QStringList freshSerialPorts() const;
     QStringList serialCapabilities() const { return m_serialCapabilities; }
     Q_INVOKABLE void refreshSerialCapabilities();
     QString dataBits() const { return m_dataBits; }
@@ -434,8 +456,23 @@ private:
     void stopAudio();
     void consumeAudio(const QByteArray& chunk);
     void publishScope(bool force = false);
-    void startLocalRigctld();
-    QStringList localRigctldArguments(const QString& port, int baud, quint16 tcpPort) const;
+    void connectWithBaud(int verifiedBaud);
+    void startLocalRigctld(int verifiedBaud);
+    void stopLocalDaemon(std::function<void()> after);
+    void invalidateSerialWork();
+    void prepareSerialConnection(quint64 generation, int verifiedBaud);
+    bool serialConfigValid() const;
+    core::cat::SerialDefaults resolvedSerial() const;
+    QString baudHistoryKey(const QString& port) const;
+    int preferredBaud(const QString& port) const;
+    bool lineUsedByPtt(const QString& line) const;
+    bool canProbeBaud() const;
+    bool canUseCatPort(const QString& port) const;
+    void startBaudCheck(const QString& port, const QList<int>& rates,
+                        std::function<void(int, const QString&)> done);
+    void prepareRadioSearch();
+    void serialWarning(const QString& message);
+    QStringList localRigctldArguments(const QString& port, int baud, quint16 tcpPort, bool search = false) const;
     bool supportsSerialParameter(const QString& name) const;
 
     Context m_ctx;
@@ -486,7 +523,15 @@ private:
     QString m_link{QStringLiteral("network")};
     QString m_serialPort;
     int m_rigModel{0};
-    int m_baud{38400};
+    int m_baud{0};   // zero is Auto in the profile, never a rigctld -s argument
+    int m_openBaud{0};
+    quint16 m_localPort{0};
+    bool m_daemonStopping{false};
+    bool m_pttTestActive{false};
+    QString m_serialWarning;
+    bool m_awaitingFrequency{false};
+    core::cat::SerialDefaults m_serialDefaults;
+    core::cat::BaudProbe* m_baudProbe{nullptr};
     QStringList m_serialCapabilities;
     int m_capabilitiesForModel{0};
     QString m_dataBits{QStringLiteral("Default")};
@@ -507,6 +552,8 @@ private:
     QList<std::function<void()>> m_afterCapabilities;
     void loadRigModels();
     void requestCapabilities(std::function<void()> then);
+    void readModelInfo(const QString& exe, const QString& option,
+                       std::function<void(const QString&)> done);
     // L'avvio di rigctld sulla seriale: ogni connectNow() apre una "generazione"; quel che
     // resta in attesa di una generazione vecchia non fa piu' niente.
     quint64 m_launchGeneration{0};

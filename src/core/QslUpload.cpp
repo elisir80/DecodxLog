@@ -109,7 +109,14 @@ QString findRigctld()
     if (!found.isEmpty())
         return found.last();
 #endif
-    return QStandardPaths::findExecutable(QStringLiteral("rigctld"));
+    const auto executable = QStandardPaths::findExecutable(QStringLiteral("rigctld"));
+#ifdef Q_OS_MACOS
+    // Finder may launch the app without the user's Homebrew/MacPorts PATH.
+    if (executable.isEmpty())
+        return QStandardPaths::findExecutable(QStringLiteral("rigctld"),
+            {QStringLiteral("/opt/homebrew/bin"), QStringLiteral("/usr/local/bin"), QStringLiteral("/opt/local/bin")});
+#endif
+    return executable;
 }
 
 QString findTqsl()

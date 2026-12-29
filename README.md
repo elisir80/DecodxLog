@@ -22,10 +22,10 @@ Specifica di partenza: [`docs/FASE0_SPEC.md`](docs/FASE0_SPEC.md).
 Licenza: GPL-3.0. Dentro `libs/ggmorse` c'e' ggmorse di Georgi Gerganov, licenza MIT,
 con la sua `LICENSE` accanto.
 
-## Stato: 1.17.91
+## Stato: 1.17.92
 
 La versione e le funzioni descritte qui corrispondono al manifest di build
-`CMakeLists.txt` (1.17.91). Le note incrementali sono in
+`CMakeLists.txt` (1.17.92). Le note incrementali sono in
 [`docs/CHANGELOG.md`](docs/CHANGELOG.md); le opzioni sperimentali o opzionali
 sono indicate esplicitamente nelle sezioni relative.
 
@@ -130,6 +130,28 @@ Funziona:
   avvisi vanno a Decodium con DecoLink; doppio clic su uno spot sintonizza Decodium.
   Console per i comandi al nodo e per mandare spot. `decodxlog_clusterprobe` prova una fonte
   da riga di comando.
+- **CAT seriale automatico**. In Impostazioni → Radio (CAT) scegli il modello
+  Hamlib, la porta e **Auto** per la velocità. Il riepilogo mostra i parametri
+  del modello e le eventuali modifiche manuali. I profili già configurati
+  conservano la loro velocità. **Ripristina parametri seriali** riattiva Auto,
+  ripristina i valori del driver e cancella l'indirizzo CI-V manuale e la velocità
+  memorizzata per quella radio e porta. Restano invariati modello, porta e PTT.
+  - Sulle radio compatibili Yaesu, Kenwood e Icom con indirizzo CI-V valido,
+    Auto verifica la porta selezionata tramite richieste di lettura. Alla
+    connessione successiva riparte dalla velocità confermata da una lettura
+    di frequenza per quel profilo, modello e porta. Con velocità fissa, PTT
+    su DTR/RTS, linee forzate o protocolli senza verifica diretta, usa i
+    parametri del modello o quelli manuali senza scorrere altre velocità.
+  - **Cerca la radio** estende la ricerca alle porte disponibili, escludendo
+    quelle riservate. Quando manca una lettura diretta usa il driver Hamlib.
+    **Annulla ricerca** interrompe il tentativo e lascia intatto il profilo.
+  - DTR e RTS restano gestiti dal driver finché non li imposti tu. Con RTS/CTS
+    attivo, per comandare manualmente RTS occorre prima scegliere un altro
+    controllo di flusso. Il PTT ha la precedenza sulla propria linea.
+  - Se il modello locale supporta USB o LSB ma non il modo dati corrispondente,
+    DecoDXLog usa la stessa banda laterale. Per esempio, sul Kenwood TS-940S
+    una richiesta PKTUSB diventa USB. La selezione del modo non configura
+    l'ingresso audio della radio.
 - **Due radio e due rotori:** in Impostazioni → Radio (CAT) si possono assegnare le
   bande alla radio 1 o 2 e al rotore 1 o 2. I comandi instradati non cambiano il focus
   SO2R né inviano una sintonia a Decodium; una radio non disponibile non viene sostituita.

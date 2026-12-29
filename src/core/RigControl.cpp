@@ -42,6 +42,25 @@ ReleaseTiming releaseTiming(int model)
     return {220, 260};
 }
 
+// Prefer the requested data mode, then a supported equivalent on the same
+// sideband. Older rigs such as the TS-940S only expose the voice sideband.
+QString compatibleMode(const QString& mode, const QStringList& supported)
+{
+    if (supported.isEmpty() || supported.contains(mode))
+        return mode;
+    static const QStringList upper{"PKTUSB", "DATA-U", "DIGU"};
+    static const QStringList lower{"PKTLSB", "DATA-L", "DIGL"};
+    const bool usb = upper.contains(mode);
+    if (!usb && !lower.contains(mode))
+        return mode;
+    for (const QString& alias : (usb ? upper : lower)) {
+        if (supported.contains(alias))
+            return alias;
+    }
+    const QString sideband = usb ? QStringLiteral("USB") : QStringLiteral("LSB");
+    return supported.contains(sideband) ? sideband : mode;
+}
+
 // Extended replies identify their request. Keep the selector for levels
 // and functions because several of them travel in the same poll.
 QString replyCommand(const QString& header)
@@ -380,11 +399,28 @@ void RigControl::setFrequency(qint64 hz)
     }
 }
 
+void RigControl::setRigModel(int model)
+{
+    if (model != m_rigModel)
+        m_supportedModes.clear();
+    m_rigModel = model;
+}
+
+void RigControl::setSupportedModes(const QStringList& modes)
+{
+    m_supportedModes.clear();
+    if (m_rigModel <= 0)
+        return;
+    for (const QString& mode : modes)
+        m_supportedModes.append(mode.trimmed().toUpper());
+}
+
 void RigControl::setMode(const QString& mode)
 {
     const QString clean = mode.trimmed().toUpper();
     if (!clean.isEmpty() && connected()) {
-        send(QStringLiteral("set"), QStringLiteral("M %1 0").arg(clean), 0);
+        const QString target = compatibleMode(clean, m_supportedModes);
+        send(QStringLiteral("set"), QStringLiteral("M %1 0").arg(target), 0);
         m_lastSet.insert(QStringLiteral("mode"), m_seq);
     }
 }

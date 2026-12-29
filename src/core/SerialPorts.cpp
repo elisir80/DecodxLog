@@ -45,9 +45,12 @@ QStringList withoutReserved(const QStringList& ports)
     const QStringList reserved = reservedSerialPorts();
     if (reserved.isEmpty())
         return ports;
+    QSet<QString> excluded;
+    for (const auto& port : reserved)
+        excluded.insert(serialPortKey(port));
     QStringList out;
     for (const QString& port : ports) {
-        if (!reserved.contains(normalizedPortName(port)))
+        if (!excluded.contains(serialPortKey(port)))
             out << port;
     }
     return out;
@@ -64,6 +67,25 @@ QString normalizedPortName(const QString& port)
     clean = clean.toUpper();
 #endif
     return clean;
+}
+
+QString serialPortKey(const QString& port)
+{
+    QString key = normalizedPortName(port);
+#ifndef Q_OS_WIN
+    if (key.startsWith(QLatin1String("tty")) || key.startsWith(QLatin1String("cu.")))
+        key.prepend(QStringLiteral("/dev/"));
+    if (key.startsWith(QLatin1String("/dev/"))) {
+        const auto canonical = QFileInfo(key).canonicalFilePath();
+        if (!canonical.isEmpty())
+            key = canonical;
+    }
+#ifdef Q_OS_MACOS
+    if (key.startsWith(QLatin1String("/dev/tty.")))
+        key.replace(5, 4, QStringLiteral("cu."));
+#endif
+#endif
+    return key;
 }
 
 QStringList userReservedSerialPorts()
@@ -144,8 +166,13 @@ QStringList reservedSerialPorts()
 
 bool isSerialPortReserved(const QString& port)
 {
-    const QString clean = normalizedPortName(port);
-    return !clean.isEmpty() && reservedSerialPorts().contains(clean);
+    const QString clean = serialPortKey(port);
+    if (!clean.isEmpty()) {
+        for (const auto& reserved : reservedSerialPorts())
+            if (serialPortKey(reserved) == clean)
+                return true;
+    }
+    return false;
 }
 
 bool isHiddenVirtualPort(const QString& port)
@@ -208,7 +235,7 @@ QStringList serialProbeOrder(const QString& current, const QStringList& all, con
         if (name.isEmpty() || isSerialPortReserved(name) || isHiddenVirtualPort(name))
             return;
         for (const QString& known : std::as_const(order)) {
-            if (normalizedPortName(known) == normalizedPortName(name))
+            if (serialPortKey(known) == serialPortKey(name))
                 return;
         }
         order << name;
@@ -221,7 +248,7 @@ QStringList serialProbeOrder(const QString& current, const QStringList& all, con
     return order;
 }
 
-QStringList availableSerialPorts()
+QStringList availableSerialPorts(bool refresh)
 {
     // L'elenco costa una quarantina di millisecondi (SetupAPI) e all'apertura della finestra lo
     // chiedono in tanti, uno dopo l'altro: per un paio di secondi si risponde con quello di prima.
@@ -230,7 +257,7 @@ QStringList availableSerialPorts()
     static QStringList last;
     {
         QMutexLocker guard(&lock);
-        if (age.isValid() && age.elapsed() < 2000)
+        if (!refresh && age.isValid() && age.elapsed() < 2000)
             return withoutReserved(last);
     }
 
@@ -247,8 +274,7 @@ QStringList availableSerialPorts()
             continue;
 
         // Deduplica i due alias che alcuni driver pubblicano per la stessa USB.
-        const QString canonical = QFileInfo(path).canonicalFilePath();
-        const QString key = canonical.isEmpty() ? path : canonical;
+        const QString key = serialPortKey(path);
         if (seen.contains(key))
             continue;
         seen.insert(key);

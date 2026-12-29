@@ -36,6 +36,25 @@ private slots:
 #endif
     }
 
+    void aReservedPortCannotReturnUnderAnAlias()
+    {
+        setLeaveDecodiumPort(false);
+#if defined(Q_OS_MACOS)
+        const QString path = "/dev/cu.usbserial-mock";
+        const QString alias = "tty.usbserial-mock";
+#elif defined(Q_OS_WIN)
+        const QString path = "COM81";
+        const QString alias = R"(\\.\com81)";
+#else
+        const QString path = "/dev/ttyUSBTest";
+        const QString alias = "ttyUSBTest";
+#endif
+        QCOMPARE(serialProbeOrder(path, {alias}, {}), QStringList{path});
+        setUserReservedSerialPorts({alias});
+        QVERIFY(isSerialPortReserved(path));
+        QVERIFY(serialProbeOrder(path, {alias}, {}).isEmpty());
+    }
+
     void thePortsTheOperatorWritesAreReserved()
     {
         setLeaveDecodiumPort(false);

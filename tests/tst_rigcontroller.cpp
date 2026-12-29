@@ -17,6 +17,13 @@
 #include <QStandardPaths>
 #include <QDir>
 #include <QTcpServer>
+#if defined(Q_OS_MACOS) || defined(Q_OS_LINUX)
+#include <QScopeGuard>
+#include <cstdlib>
+#include <fcntl.h>
+#include <termios.h>
+#include <unistd.h>
+#endif
 
 using namespace decolog;
 
@@ -561,6 +568,217 @@ private slots:
         QVERIFY(core::sharedPttArguments(3073, "DTR", caps).isEmpty());
         QVERIFY(core::sharedPttArguments(1, "RIG", caps).isEmpty());
     }
+
+    void serialAutoAndOverridesStayWithTheirProfile()
+    {
+        QString first, second;
+        {
+            app::RigController controller{app::RigController::Context{}};
+            QCOMPARE(controller.baud(), 0);
+            first = controller.radioProfiles()->activeId();
+            controller.setSerialPort("CAT-A");
+            controller.setBaud(57600);
+            controller.setHandshake("None");
+            controller.setDtrState("OFF");
+            controller.setRtsState("ON");
+            controller.setCivAddress("0x94");
+            controller.setPttType("DTR");
+            controller.setPttPort("PTT-B");
+            second = controller.createRadioProfile("B");
+            controller.setSerialPort("CAT-B");
+            controller.resetSerialDefaults();
+            QCOMPARE(controller.baud(), 0);
+            QCOMPARE(controller.handshake(), QString("Default"));
+            QCOMPARE(controller.dtrState(), QString("Unset"));
+            QCOMPARE(controller.rtsState(), QString("Unset"));
+            QVERIFY(controller.civAddress().isEmpty());
+            QCOMPARE(controller.pttType(), QString("DTR"));
+            QCOMPARE(controller.pttPort(), QString("PTT-B"));
+            QCOMPARE(controller.serialPort(), QString("CAT-B"));
+            controller.setBaud(-1);
+            QCOMPARE(controller.baud(), 0);
+        }
+        app::RigController restored{app::RigController::Context{}};
+        QCOMPARE(restored.radioProfiles()->activeId(), second);
+        QCOMPARE(restored.baud(), 0);
+        QVERIFY(restored.selectRadioProfile(first));
+        QCOMPARE(restored.baud(), 57600);
+        QCOMPARE(restored.rtsState(), QString("ON"));
+        QCOMPARE(restored.civAddress(), QString("0x94"));
+        QVERIFY(restored.selectRadioProfile(second));
+        QCOMPARE(restored.baud(), 0);
+        QCOMPARE(QSettings().value("rig/baud").toInt(), 0);
+    }
+
+    void aCancelledOrNonSerialSearchCannotChangeTheProfile()
+    {
+        if (core::qsl::findRigctld().isEmpty())
+            QSKIP("Hamlib (rigctld) is not installed here");
+        app::RigController r{app::RigController::Context{}};
+        r.setLink("serial");
+        r.setSerialPort("CAT-test");
+        r.setRigModel(1); // Hamlib Dummy must never trigger serial discovery
+        r.probeRadio();
+        QTRY_VERIFY_WITH_TIMEOUT(!r.probing(), 7000);
+        QVERIFY(!r.baudRateWarning().isEmpty());
+        QVERIFY(!r.connected());
+        r.setRigModel(2011);
+        r.probeRadio();
+        QVERIFY(r.probing());
+        r.cancelSerialSearch(); // still waiting for -L / -u
+        QTRY_VERIFY_WITH_TIMEOUT(r.serialDefaultsSummary().contains("4800"), 7000);
+        QVERIFY(!r.probing());
+        QVERIFY(!r.checkingBaud());
+        QVERIFY(!r.enabled());
+        QCOMPARE(r.serialPort(), QString("CAT-test"));
+        QCOMPARE(r.baud(), 0);
+    }
+
+    void serialDefaultsFollowTheCurrentModel()
+    {
+        if (core::qsl::findRigctld().isEmpty())
+            QSKIP("Hamlib (rigctld) is not installed here");
+        QSettings().setValue("rig/baud", 38400);
+        app::RigController r{app::RigController::Context{}};
+        r.setLink("serial");
+        r.setSerialPort("CAT-test");
+        r.setRigModel(3073);
+        r.setRigModel(2011);
+        QTRY_VERIFY_WITH_TIMEOUT(r.serialDefaultsSummary().contains("8N2"), 10000);
+        QVERIFY(r.serialDefaultsSummary().contains("RTS/CTS"));
+        QCOMPARE(r.baud(), 38400);
+        QVERIFY(!r.baudRateWarning().isEmpty());
+        r.setBaud(0);
+        QVERIFY(r.serialDefaultsSummary().contains("4800"));
+        QVERIFY(r.baudRateWarning().isEmpty());
+        QVERIFY(r.forceDtrAvailable());
+        QVERIFY(!r.forceRtsAvailable());
+        QCOMPARE(r.rtsOwner(), QString("flow"));
+        r.setPttType("RTS");
+        QCOMPARE(r.rtsOwner(), QString("ptt"));
+        QVERIFY(!r.baudRateWarning().isEmpty());
+        r.setPttPort("PTT-test");
+        QVERIFY(r.baudRateWarning().isEmpty());
+        r.setHandshake("None");
+        QVERIFY(r.forceRtsAvailable());
+        r.setPttType("DTR");
+        r.setPttPort("CAT-test");
+        QCOMPARE(r.dtrOwner(), QString("ptt"));
+        QVERIFY(!r.forceDtrAvailable());
+        r.setPttType("RIG");
+        r.resetSerialDefaults();
+        r.setRigModel(3073);
+        QTRY_VERIFY_WITH_TIMEOUT(r.serialDefaultsSummary().contains("0x94"), 10000);
+        QVERIFY(r.serialDefaultsSummary().contains("19200"));
+        r.setCivAddress("0x00");
+        QVERIFY(!r.baudRateWarning().isEmpty());
+        r.setCivAddress("0x92");
+        QVERIFY(r.serialDefaultsSummary().contains("0x92"));
+        r.setRigModel(0);
+        QVERIFY(r.serialDefaultsSummary().isEmpty());
+    }
+
+#if defined(Q_OS_MACOS) || defined(Q_OS_LINUX)
+    void serialAutoReadsOnlyTheSelectedPty()
+    {
+        if (core::qsl::findRigctld().isEmpty())
+            QSKIP("Hamlib (rigctld) is not installed here");
+        const int master = ::posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK);
+        QVERIFY(master >= 0);
+        const auto closeMaster = qScopeGuard([&] { ::close(master); });
+        QVERIFY(::grantpt(master) == 0 && ::unlockpt(master) == 0);
+        const QString path = QString::fromLocal8Bit(::ptsname(master));
+        QVERIFY(path.startsWith("/dev/ttys") || path.startsWith("/dev/pts/"));
+        QStringList messages;
+        app::RigController::Context ctx;
+        ctx.activity = [&](const QString&, const QString& text, const QString&) { messages << text; };
+        app::RigController r{ctx};
+        r.setHost("saved-network.example");
+        r.setPort(4921);
+        r.setLink("serial");
+        r.setSerialPort(path);
+        r.setRigModel(2011);
+        QList<QByteArray> requests;
+        QList<int> earlyRates;
+        QByteArray buffer;
+        bool respond = false;
+        QTimer poll;
+        connect(&poll, &QTimer::timeout, &r, [&] {
+            char chunk[1024];
+            const auto n = ::read(master, chunk, sizeof chunk);
+            if (n <= 0)
+                return;
+            buffer.append(chunk, n);
+            while (buffer.contains(';')) {
+                const auto end = buffer.indexOf(';');
+                const auto cmd = buffer.left(end);
+                buffer.remove(0, end + 1);
+                requests << cmd;
+                if (r.checkingBaud()) {
+                    termios t{};
+                    QVERIFY(::tcgetattr(master, &t) == 0);
+                    const auto speed = ::cfgetospeed(&t);
+                    earlyRates.append(speed == B2400 ? 2400 : speed == B4800 ? 4800 : 0);
+                    if (speed != B2400)
+                        continue;
+                }
+                if (!respond)
+                    continue;
+                const QHash<QByteArray, QByteArray> replies{
+                    {"FA","FA00014198970;"}, {"FB","FB00014198970;"}, {"ID","ID001;"},
+                    {"AI","AI0;"}, {"IF","IF0001419897000010+00200010102000    ;"},
+                    {"AI0",""}, {"RX",""}, {"MD2",""}, {"PS","PS1;"}
+                };
+                const auto reply = replies.value(cmd, "?;");
+                if (!reply.isEmpty())
+                    QCOMPARE(::write(master, reply.constData(), reply.size()), reply.size());
+            }
+        });
+        poll.start(10);
+        r.setEnabled(true);
+        QTRY_VERIFY_WITH_TIMEOUT(!requests.isEmpty() || !messages.filter("Cannot").isEmpty(), 7000);
+        QVERIFY2(r.checkingBaud(), qPrintable(messages.join(" | ")));
+        r.cancelSerialSearch();
+        QVERIFY(!r.checkingBaud());
+        QTest::qWait(750);
+        QVERIFY(!r.connected());
+        QCOMPARE(r.baud(), 0);
+        QCOMPARE(requests, QList<QByteArray>{"FA"});
+        QCOMPARE(earlyRates, QList<int>{4800});
+        requests.clear();
+        earlyRates.clear();
+        respond = true;
+        r.reconnectSerial();
+        QTRY_VERIFY_WITH_TIMEOUT(r.frequencyHz() == 14198970 || !messages.filter("No valid").isEmpty(), 12500);
+        QVERIFY2(r.connected(), qPrintable(messages.join(" | ") + " - " + requests.join(' ')));
+        QCOMPARE(r.frequencyHz(), 14198970);
+        QCOMPARE(earlyRates, QList<int>({4800, 4800, 2400}));
+        QCOMPARE(requests.mid(0, 3), QList<QByteArray>({"FA","FA","FA"}));
+        QVERIFY(r.serialDefaultsSummary().contains("2400"));
+        QCOMPARE(r.baud(), 0);
+        r.tuneTo(0, "PKTUSB");
+        QTRY_COMPARE_WITH_TIMEOUT(r.mode(), QString("USB"), 5000);
+        r.setEnabled(false);
+        QTRY_VERIFY_WITH_TIMEOUT(r.serialDefaultsSummary().contains("2400"), 2000);
+        QVERIFY(!requests.contains("TX"));
+        QVERIFY(!r.connected());
+        QCOMPARE(r.port(), 4921);
+        QCOMPARE(r.host(), QString("saved-network.example"));
+
+        // The second connection must begin at the validated rate. A manual
+        // change never overwrites the other profile's preferences.
+        earlyRates.clear();
+        r.setEnabled(true);
+        QTRY_COMPARE_WITH_TIMEOUT(r.frequencyHz(), 14198970, 12000);
+        QCOMPARE(earlyRates, QList<int>{2400});
+        r.setEnabled(false);
+        r.resetSerialDefaults();
+        QVERIFY(r.serialDefaultsSummary().contains("4800"));
+        QCOMPARE(QSettings().value("rig/host").toString(), QString("saved-network.example"));
+        QCOMPARE(QSettings().value("rig/port").toInt(), 4921);
+        r.shutdown();
+    }
+#endif
 
     void serialCapabilitiesAreAskedWithoutWaiting()
     {

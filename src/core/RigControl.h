@@ -17,6 +17,7 @@
 #include <QPointer>
 #include <QQueue>
 #include <QString>
+#include <QStringList>
 #include <QTcpSocket>
 #include <QTimer>
 
@@ -50,7 +51,10 @@ public:
     void requestSharedPttOff(PttReply reply) override;
     bool requestSharedMeter(const QString& level, std::function<void()> ready) override;
     // Zero for an external rigctld whose physical model is unknown.
-    void setRigModel(int model) { m_rigModel = model; }
+    void setRigModel(int model);
+    bool hasLocalRigModel() const { return m_rigModel > 0; }
+    // Set after selecting a local model. An empty list means unknown capabilities.
+    void setSupportedModes(const QStringList& modes);
     void setDataPtt(bool enabled) { m_dataPtt = enabled; }
     bool sharedPttMicDataSupported() const override { return connected() && m_rigModel == 2031 && m_dataPtt; }
     void setPttReadbackAvailable(bool available) { m_pttReadbackAvailable = available; }
@@ -182,6 +186,7 @@ private:
     // con la frequenza TX ("I"), e solo se in Decodium lo split non e' "nessuno".
     bool m_plainBridge{false};
     int m_rigModel{0};
+    QStringList m_supportedModes;
     bool m_dataPtt{false};
     bool m_pttReadbackAvailable{true};
     PttReply m_sharedPttReply;

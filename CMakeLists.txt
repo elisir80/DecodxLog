@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(DecoDXLog
-    VERSION 1.17.91
+    VERSION 1.17.92
     DESCRIPTION "Station logbook for the Decodium family"
     LANGUAGES C CXX)
 
@@ -257,6 +257,8 @@ add_library(decolog_core STATIC
     src/core/SharedSerials.h
     src/core/SerialPorts.cpp
     src/core/SerialPorts.h
+    src/core/CatSerialDefaults.h
+    src/core/CatBaudProbe.h
     src/core/LogMigration.cpp
     src/core/LogMigration.h
     src/core/Voacap.cpp
@@ -424,6 +426,7 @@ qt_add_executable(decolog
     src/app/CloudController.cpp
     src/app/CloudController.h
     src/app/RigController.cpp
+    src/app/RigControllerSerial.cpp
     src/app/RadioProfileModel.cpp
     src/app/RadioProfileModel.h
     src/app/VoiceKeyerController.cpp
@@ -858,6 +861,10 @@ if(DECODXLOG_BUILD_TESTS)
     set_target_properties(tst_contestaudiocontroller PROPERTIES WIN32_EXECUTABLE OFF)
     add_test(NAME contestaudiocontroller COMMAND tst_contestaudiocontroller)
 
+    qt_add_executable(tst_catserial tests/tst_catserial.cpp)
+    target_link_libraries(tst_catserial PRIVATE decolog_core Qt6::SerialPort Qt6::Test)
+    set_target_properties(tst_catserial PROPERTIES WIN32_EXECUTABLE OFF)
+    add_test(NAME catserial COMMAND tst_catserial)
     qt_add_executable(tst_rig_hamlib tests/tst_rig_hamlib.cpp)
     target_link_libraries(tst_rig_hamlib PRIVATE decolog_core Qt6::Test)
     set_target_properties(tst_rig_hamlib PROPERTIES WIN32_EXECUTABLE OFF)
@@ -1103,7 +1110,7 @@ if(DECODXLOG_BUILD_TESTS)
     # Il pulsante CW Stop deve raggiungere la stessa radio a cui e' stata
     # inviata la macro: in SO2R puo' essere la radio 2.
     qt_add_executable(tst_rigcontroller tests/tst_rigcontroller.cpp
-        src/app/RigController.cpp src/app/RigController.h
+        src/app/RigController.cpp src/app/RigControllerSerial.cpp src/app/RigController.h
         src/app/RadioProfileModel.cpp src/app/RadioProfileModel.h
         src/app/AudioDevices.cpp src/app/AudioDevices.h)
     target_include_directories(tst_rigcontroller PRIVATE src)

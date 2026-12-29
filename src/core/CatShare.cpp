@@ -1,5 +1,6 @@
 #include "core/CatShare.h"
 
+#include "core/RigControl.h"
 #include "core/RigLink.h"
 
 #include <QHostAddress>
@@ -24,9 +25,15 @@ const char* const kNotImpl = "RPRT -11\n";
 
 // I nomi di modo sono gia' quelli di Hamlib; un modo che non si sa diventa
 // USB, la scelta neutra che ogni client gestisce.
-QString hamlibMode(const QString& mode)
+QString hamlibMode(const QString& mode, bool localRig = false)
 {
     const QString u = mode.trimmed().toUpper();
+    if (localRig) {
+        if (u == QLatin1String("DATA-U") || u == QLatin1String("DIGU"))
+            return QStringLiteral("PKTUSB");
+        if (u == QLatin1String("DATA-L") || u == QLatin1String("DIGL"))
+            return QStringLiteral("PKTLSB");
+    }
     static const QStringList known{QStringLiteral("USB"),    QStringLiteral("LSB"),    QStringLiteral("CW"),
                                    QStringLiteral("CWR"),    QStringLiteral("AM"),     QStringLiteral("FM"),
                                    QStringLiteral("RTTY"),   QStringLiteral("RTTYR"),  QStringLiteral("PKTUSB"),
@@ -484,7 +491,8 @@ QString CatShare::handleLine(const QString& line)
     if (cmd == QLatin1String("M") || cmd == QLatin1String("\\set_mode")) {
         if (refuseWrite(cmd, false) || parts.size() < 2 || !up)
             return QString::fromLatin1(kRefused);
-        rig->setMode(hamlibMode(parts.at(1)));
+        const auto* hamlib = qobject_cast<RigControl*>(rig);
+        rig->setMode(hamlibMode(parts.at(1), hamlib && hamlib->hasLocalRigModel()));
         return QString::fromLatin1(kOk);
     }
     if (cmd == QLatin1String("L") || cmd == QLatin1String("\\set_level")) {

@@ -11115,6 +11115,46 @@ Campi aggiuntivi trovati (controlla la mappatura dopo l’importazione): %8</tra
         <translation>Il download di Club Log contiene un nominativo di stazione diverso; non è stato importato nulla</translation>
     </message>
     <message>
+        <source>Cannot read the CAT power state on %1. %2</source>
+        <translation>Impossibile leggere lo stato di alimentazione della radio via CAT su %1. %2</translation>
+    </message>
+    <message>
+        <source>No supported CAT frequency request for %1.</source>
+        <translation>Nessun comando CAT supportato per leggere la frequenza su %1.</translation>
+    </message>
+    <message>
+        <source>Unsupported CAT speed for %1.</source>
+        <translation>Velocità CAT non supportata su %1.</translation>
+    </message>
+    <message>
+        <source>Incompatible serial or handshake settings for %1.</source>
+        <translation>Impostazioni della porta seriale o dell’handshake incompatibili con %1.</translation>
+    </message>
+    <message>
+        <source>Unsupported CAT parity for %1.</source>
+        <translation>Parità CAT non supportata su %1.</translation>
+    </message>
+    <message>
+        <source>Cannot open CAT port %1. %2</source>
+        <translation>Impossibile aprire la porta CAT %1. %2</translation>
+    </message>
+    <message>
+        <source>CAT port %1 cannot set DTR/RTS low. Check the adapter and the handshake setting. %2</source>
+        <translation>Impossibile portare DTR/RTS a livello basso sulla porta CAT %1. Controlla l’adattatore e l’impostazione dell’handshake. %2</translation>
+    </message>
+    <message>
+        <source>No valid frequency reply on %1 at %2–%3 baud. Check the model, port, CAT rate, handshake and CI-V address, or select a manual rate.</source>
+        <translation>Nessuna risposta valida alla richiesta di frequenza su %1 tra %2 e %3 baud. Controlla modello, porta, velocità CAT, handshake e indirizzo CI-V oppure seleziona manualmente la velocità.</translation>
+    </message>
+    <message>
+        <source>Cannot set %1 baud on %2. %3</source>
+        <translation>Impossibile impostare %1 baud su %2. %3</translation>
+    </message>
+    <message>
+        <source>Cannot read the CAT frequency on %1. %2</source>
+        <translation>Impossibile leggere la frequenza via CAT su %1. %2</translation>
+    </message>
+    <message>
         <source>Club Log download contains an invalid remote QSO identifier; nothing was imported</source>
         <translation>Il download di Club Log contiene un identificativo QSO remoto non valido; non è stato importato nulla</translation>
     </message>
@@ -15642,6 +15682,50 @@ Richiesta %8</translation>
     <message>
         <source>Baud</source>
         <translation>Baud</translation>
+    </message>
+    <message>
+        <source>On</source>
+        <translation>Acceso</translation>
+    </message>
+    <message>
+        <source>RTS/CTS</source>
+        <translation>RTS/CTS</translation>
+    </message>
+    <message>
+        <source>Driver</source>
+        <translation>Driver</translation>
+    </message>
+    <message>
+        <source>Auto</source>
+        <translation>Auto</translation>
+    </message>
+    <message>
+        <source>Cancel search</source>
+        <translation>Annulla ricerca</translation>
+    </message>
+    <message>
+        <source>Refresh ports</source>
+        <translation>Aggiorna porte</translation>
+    </message>
+    <message>
+        <source>Restore serial defaults</source>
+        <translation>Ripristina parametri seriali</translation>
+    </message>
+    <message>
+        <source>Checking baud rate…</source>
+        <translation>Verifica della velocità…</translation>
+    </message>
+    <message>
+        <source>Looking for the radio…</source>
+        <translation>Ricerca della radio…</translation>
+    </message>
+    <message>
+        <source>Auto checks the selected port. Find the radio searches the available ports.</source>
+        <translation>«Auto» verifica la velocità sulla porta selezionata. «Cerca la radio» esamina le porte disponibili.</translation>
+    </message>
+    <message>
+        <source>Default uses the radio driver settings. DTR and RTS can be set manually when the line is free. PTT and hardware flow control take priority.</source>
+        <translation>Con «Default» si usano le impostazioni del driver della radio. Puoi impostare DTR e RTS manualmente quando la linea è libera. Il PTT e il controllo di flusso hardware hanno la precedenza.</translation>
     </message>
     <message>
         <source>PTT</source>
@@ -23341,6 +23425,22 @@ Richiesta %8</translation>
 <context>
     <name>decolog::app::RigController</name>
     <message>
+        <source>Hamlib started on %1 (model %2)</source>
+        <translation>Hamlib avviato su %1 (modello %2)</translation>
+    </message>
+    <message>
+        <source>Hamlib stopped. Check the radio, port and serial settings.</source>
+        <translation>Hamlib si è arrestato. Controlla la radio, la porta e i parametri seriali.</translation>
+    </message>
+    <message>
+        <source>The CAT port is unavailable or assigned to the CW keyer.</source>
+        <translation>La porta CAT non è disponibile o è assegnata al manipolatore CW.</translation>
+    </message>
+    <message>
+        <source>Select a serial radio model before searching for ports.</source>
+        <translation>Prima di cercare le porte, seleziona un modello di radio con interfaccia seriale.</translation>
+    </message>
+    <message>
         <source>A program on the shared CAT asked for %1: refused (enable control in Settings → Radio)</source>
         <translation>Un programma sulla CAT condivisa ha chiesto %1: rifiutato (abilita il controllo in Impostazioni → Radio)</translation>
     </message>
@@ -23398,6 +23498,38 @@ Richiesta %8</translation>
     <message>
         <source>Pick the radio model and the serial port first</source>
         <translation>Scegli prima il modello della radio e la porta seriale</translation>
+    </message>
+    <message>
+        <source>No flow control</source>
+        <translation>Nessun controllo di flusso</translation>
+    </message>
+    <message>
+        <source>Driver</source>
+        <translation>Driver</translation>
+    </message>
+    <message>
+        <source>%1 baud · %2%3%4 · %5 · DTR %6 · RTS %7</source>
+        <translation>%1 baud · %2%3%4 · %5 · DTR %6 · RTS %7</translation>
+    </message>
+    <message>
+        <source>RTS is used by flow control. Choose a separate PTT port or change the handshake.</source>
+        <translation>Il controllo di flusso usa RTS. Scegli una porta separata per il PTT o cambia l’handshake.</translation>
+    </message>
+    <message>
+        <source>Enter a valid CI-V radio address, for example 0x94, or leave it blank.</source>
+        <translation>Inserisci un indirizzo CI-V valido per la radio, ad esempio 0x94, oppure lascia il campo vuoto.</translation>
+    </message>
+    <message>
+        <source>%1 baud is outside the model range (%2–%3). Select Auto or check the radio.</source>
+        <translation>La velocità di %1 baud è fuori dall’intervallo previsto per questo modello (%2–%3). Seleziona «Auto» o controlla la radio.</translation>
+    </message>
+    <message>
+        <source>Forced RTS disables hardware flow control. Return RTS to Driver to restore it.</source>
+        <translation>La forzatura di RTS disattiva il controllo di flusso hardware. Per ripristinarlo, reimposta RTS su «Driver».</translation>
+    </message>
+    <message>
+        <source>Checking CAT speed on %1…</source>
+        <translation>Verifica della velocità CAT su %1…</translation>
     </message>
     <message>
         <source>Hamlib: %1</source>

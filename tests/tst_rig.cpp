@@ -1121,6 +1121,78 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(rig.received.contains(QStringLiteral("+M PKTUSB 0")), 5000);
     }
 
+    void localDataModesFollowHamlibCapabilities_data()
+    {
+        QTest::addColumn<int>("model");
+        QTest::addColumn<QStringList>("available");
+        QTest::addColumn<QString>("requested");
+        QTest::addColumn<QString>("expected");
+        const QStringList ts940{"CW", "LSB", " USB ", "RTTY"};
+        QTest::newRow("ts940-ft") << 2011 << ts940 << "PKTUSB" << "USB";
+        QTest::newRow("ts940-data-u") << 2011 << ts940 << " data-u " << "USB";
+        QTest::newRow("ts940-digu") << 2011 << ts940 << "DIGU" << "USB";
+        QTest::newRow("ts940-pktlsb") << 2011 << ts940 << "PKTLSB" << "LSB";
+        QTest::newRow("ts940-data-l") << 2011 << ts940 << "DATA-L" << "LSB";
+        QTest::newRow("ts940-digl") << 2011 << ts940 << "DIGL" << "LSB";
+        QTest::newRow("ts940-rtty") << 2011 << ts940 << "RTTY" << "RTTY";
+        QTest::newRow("no-opposite-sideband") << 2011 << QStringList{"USB"} << "DIGL" << "DIGL";
+        QTest::newRow("no-capabilities") << 2011 << QStringList{} << "PKTUSB" << "PKTUSB";
+        QTest::newRow("external-rigctld") << 0 << ts940 << "PKTUSB" << "PKTUSB";
+        QTest::newRow("ts590-native") << 2031 << QStringList{"USB", "PKTUSB"} << "PKTUSB" << "PKTUSB";
+        QTest::newRow("data-alias") << 3073 << QStringList{"USB", "pktusb"} << "DIGU" << "PKTUSB";
+        QTest::newRow("exact-alias") << 3073 << QStringList{"LSB", "PKTLSB", "DIGL"} << "DIGL" << "DIGL";
+    }
+
+    void localDataModesFollowHamlibCapabilities()
+    {
+        QFETCH(int, model);
+        QFETCH(QStringList, available);
+        QFETCH(QString, requested);
+        QFETCH(QString, expected);
+        FakeRigctld server;
+        RigControl rig;
+        rig.setRigModel(model);
+        rig.setSupportedModes(available);
+        rig.connectTo("127.0.0.1", server.serverPort());
+        QTRY_VERIFY(rig.connected());
+        rig.setMode(requested);
+        QTRY_COMPARE(server.mode, expected);
+    }
+
+    void sharedModesFollowLocalRigChanges()
+    {
+        FakeRigctld server;
+        RigControl rig;
+        rig.setRigModel(2011);
+        rig.setSupportedModes({"USB", "LSB"});
+        rig.connectTo("127.0.0.1", server.serverPort());
+        QTRY_VERIFY(rig.connected());
+        CatShare share;
+        share.setRigProvider([&] { return &rig; });
+        QVERIFY(share.configure(true, 0, true, false));
+        QTcpSocket client;
+        client.connectToHost("127.0.0.1", share.findChild<QTcpServer*>()->serverPort());
+        QVERIFY(client.waitForConnected(1000));
+        client.write("M PKTUSB 0\nM PKTLSB 0\nM DIGU 0\nM DIGL 0\nM DATA-U 0\n\\set_mode DATA-L 0\n");
+        QCOMPARE(repliesFrom(client, 6), QByteArray("RPRT 0\n").repeated(6));
+        const QStringList expected{"+M USB 0", "+M LSB 0", "+M USB 0", "+M LSB 0", "+M USB 0", "+M LSB 0"};
+        QTRY_COMPARE(server.received.filter(QStringLiteral("+M ")), expected);
+
+        rig.setRigModel(2031);
+        rig.setDataPtt(true);
+        client.write("M PKTUSB 0\n");
+        QCOMPARE(repliesFrom(client, 1), QByteArray("RPRT 0\n"));
+        QTRY_COMPARE(server.mode, QStringLiteral("PKTUSB"));
+        QVERIFY(rig.sharedPttMicDataSupported());
+
+        rig.setSupportedModes({"USB", "LSB", "PKTUSB", "PKTLSB"});
+        QCOMPARE(share.handleLine("M DIGL 0"), QString("RPRT 0\n"));
+        QTRY_COMPARE(server.mode, QStringLiteral("PKTLSB"));
+        rig.setRigModel(0);
+        QCOMPARE(share.handleLine("M DIGL 0"), QString("RPRT 0\n"));
+        QTRY_COMPARE(server.mode, QStringLiteral("USB")); // Existing unknown-mode policy on external rigctld.
+    }
+
     void latePollBeforeTuneDoesNotRestorePreviousModeOrFrequency()
     {
         FakeRigctld rig; rig.replyDelayMs=500; rig.frequency=7030000; rig.mode="CW";

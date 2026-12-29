@@ -9,11 +9,13 @@ namespace decolog::core {
 // (vedi reservedSerialPorts). Su macOS il percorso completo /dev/cu.* e'
 // quello giusto da passare a hamlib; non si deve scansionare /dev perche' ttys*
 // sono pseudo-terminali del sistema, non cavi CAT.
-QStringList availableSerialPorts();
+QStringList availableSerialPorts(bool refresh = false);
 
 // Il nome com'e' per confrontarlo: senza spazi, senza il prefisso \\.\ e, su
 // Windows, in maiuscolo ("com5" e "COM5" sono la stessa porta).
 QString normalizedPortName(const QString& port);
+// Comparison only. Never replace the device path passed to the driver.
+QString serialPortKey(const QString& port);
 
 // Le porte che DecoDXLog non apre mai, perche' sono di un altro programma:
 // quelle che l'operatore ha scritto (serial/reserved) e, finche' e' acceso

@@ -3,6 +3,7 @@
 #include "../StartupTrace.h"
 
 #include "core/Bands.h"
+#include "core/CatBaudProbe.h"
 #include "core/CwCalls.h"
 #include "core/Modes.h"
 #include "core/QslUpload.h"
@@ -99,7 +100,7 @@ RigController::RigController(Context context, QObject* parent)
     m_omniRigNumber = s.value(QStringLiteral("rig/omniRigNumber"), 1).toInt();
     m_serialPort = s.value(QStringLiteral("rig/serialPort")).toString();
     m_rigModel = s.value(QStringLiteral("rig/model"), 0).toInt();
-    m_baud = s.value(QStringLiteral("rig/baud"), 38400).toInt();
+    m_baud = qMax(0, s.value(QStringLiteral("rig/baud"), 0).toInt());
     m_dataBits = s.value(QStringLiteral("rig/dataBits"), m_dataBits).toString();
     m_stopBits = s.value(QStringLiteral("rig/stopBits"), m_stopBits).toString();
     m_parity = s.value(QStringLiteral("rig/parity"), m_parity).toString();
@@ -190,6 +191,14 @@ RigController::RigController(Context context, QObject* parent)
                 m_ctx.activity(QStringLiteral("CW"), tr("Sent: %1").arg(text), QStringLiteral("info"));
         });
     }
+    // A daemon accepting TCP is not evidence that the radio answered.
+    connect(&m_hamlib, &core::RigLink::changed, this, [this] {
+        if (!m_awaitingFrequency || !m_hamlib.connected() || m_hamlib.frequencyHz() <= 0)
+            return;
+        m_awaitingFrequency = false;
+        if (m_openBaud > 0 && m_serialDefaults.serial && m_serialDefaults.accepts(m_openBaud))
+            QSettings().setValue(baudHistoryKey(m_serialPort), m_openBaud);
+    });
     m_initializing = false;
 }
 
@@ -232,14 +241,17 @@ void RigController::swapVfo()
 
 void RigController::setEnabled(bool on)
 {
-    if (on == m_enabled)
+    if (on == m_enabled) {
+        if (!on && (probing() || checkingBaud()))
+            cancelSerialSearch();
         return;
+    }
     m_enabled = on;
     QSettings().setValue(QStringLiteral("rig/enabled"), on);
     if (on)
         connectNow();
     else
-        m_rig->disconnectFromRig();
+        disconnectNow();
     emit changed();
     emit stateChanged();
 }
@@ -283,7 +295,7 @@ QVariantMap RigController::decodiumCat() const
 
 void RigController::probeRadio()
 {
-    if (m_probeIndex >= 0)
+    if (probing() || checkingBaud() || m_pttTestActive)
         return;
     const QString exe = core::qsl::findRigctld();
     if (exe.isEmpty()) {
@@ -298,35 +310,64 @@ void RigController::probeRadio()
         return;
     }
 
-    // Prima la porta e la velocita' di adesso, poi quella di Decodium, poi
-    // tutte le altre: di solito la prima o la seconda basta.
-    const QStringList ports = serialPorts();
-    QList<int> speeds{m_baud, 38400, 19200, 9600, 115200, 4800};
+    invalidateSerialWork();
+    m_rig->disconnectFromRig();
+    m_probeIndex = 0;
+    const auto generation = m_probeGeneration;
+    emit stateChanged();
+    stopLocalDaemon([this, generation] {
+        if (generation != m_probeGeneration)
+            return;
+        requestCapabilities([this, generation] {
+            if (generation == m_probeGeneration)
+                prepareRadioSearch();
+        });
+    });
+}
+
+void RigController::prepareRadioSearch()
+{
+    const auto settings = resolvedSerial();
+    if (!settings.serial || settings.minimum <= 0 || !serialConfigValid()) {
+        m_probeIndex = -1;
+        serialWarning(!serialConfigValid() ? baudRateWarning()
+            : tr("Select a serial radio model before searching for ports."));
+        emit stateChanged();
+        return;
+    }
+    const auto virtualPorts = core::virtualSerialPorts();
+    const auto order = core::serialProbeOrder(m_serialPort, freshSerialPorts(), virtualPorts);
     m_probe.clear();
-    // Mai le porte riservate (quella di Decodium) ne' gli estremi nascosti delle coppie
-    // virtuali: sono di chi le ha create. Le porte virtuali condivise (DecoPort di Decodium)
-    // vengono prima: rispondono subito e non tolgono la radio a nessuno.
-    const QStringList virtualPorts = core::virtualSerialPorts();
-    const QStringList order = core::serialProbeOrder(m_serialPort, ports, virtualPorts);
-    for (const QString& port : order) {
-        QList<int> seen;
-        // Su una porta virtuale la velocita' non conta: un solo tentativo.
-        const QList<int> candidates = virtualPorts.contains(port) ? QList<int>{m_baud > 0 ? m_baud : 38400} : speeds;
+    for (const auto& port : order) {
+        if (!canUseCatPort(port))
+            continue;
+        if ((m_pttType == QLatin1String("DTR") || m_pttType == QLatin1String("RTS"))
+            && !m_pttPort.isEmpty() && core::serialPortKey(port) == core::serialPortKey(m_pttPort))
+            continue;
+        const int preferred = preferredBaud(port);
+        QList<int> candidates{preferred};
+        const bool direct = canProbeBaud() && settings.accepts(preferred);
+        if (!m_baud && !virtualPorts.contains(port) && !direct) {
+            // Explicit discovery can use Hamlib for protocols without a safe
+            // dial query. Never do this on other ports during normal Auto.
+            for (int rate : {38400, 19200, 9600, 4800, 57600, 115200, 2400, 1200}) {
+                if (settings.accepts(rate) && !candidates.contains(rate))
+                    candidates.append(rate);
+            }
+        }
         for (const int baud : candidates) {
-            if (baud <= 0 || seen.contains(baud))
-                continue;
-            seen << baud;
-            m_probe << QVariantMap{{QStringLiteral("port"), port}, {QStringLiteral("baud"), baud}};
+            m_probe << QVariantMap{{QStringLiteral("port"), port}, {QStringLiteral("baud"), baud},
+                                  {QStringLiteral("direct"), direct},
+                                  {QStringLiteral("single"), m_baud > 0 || virtualPorts.contains(port)}};
         }
     }
     if (m_probe.isEmpty()) {
-        if (m_ctx.activity)
-            m_ctx.activity(QStringLiteral("CAT"), tr("No serial port on this computer"), QStringLiteral("warning"));
+        m_probeIndex = -1;
+        emit stateChanged();
+        serialWarning(tr("No serial port on this computer"));
         return;
     }
 
-    m_rig->disconnectFromRig();
-    m_probeIndex = 0;
     if (m_ctx.activity) {
         m_ctx.activity(QStringLiteral("CAT"),
                        tr("Looking for the radio on %n port(s)…", nullptr, static_cast<int>(order.size())),
@@ -336,11 +377,12 @@ void RigController::probeRadio()
     probeNext();
 }
 
-// Ogni tentativo (porta, velocita') avvia un rigctld, aspetta che apra la seriale, gli chiede
-// la frequenza e va al successivo. Tutto a eventi: con la radio spenta ogni tentativo aspetta
-// la sua risposta fino a 2,7 secondi, e prima la finestra restava ferma per tutto il tempo.
+// One asynchronous read-only check per port for known protocols. Retain the
+// original rigctld discovery path for other models on explicit searches.
 void RigController::probeNext()
 {
+    if (!probing())
+        return;
     ++m_probeGeneration;
     m_probeSocket.reset();
     m_probeBuffer.clear();
@@ -364,12 +406,37 @@ void RigController::probeNext()
         return;
     }
 
+    const auto current = m_probeGeneration;
+    emit stateChanged();
+    if (current != m_probeGeneration)
+        return;
     const QVariantMap attempt = m_probe.at(m_probeIndex).toMap();
     const QString port = attempt.value(QStringLiteral("port")).toString();
     const int baud = attempt.value(QStringLiteral("baud")).toInt();
+    if (!canUseCatPort(port)) {
+        probeAdvance();
+        return;
+    }
+    if (attempt.value(QStringLiteral("direct")).toBool()) {
+        const auto generation = m_probeGeneration;
+        const auto rates = attempt.value(QStringLiteral("single")).toBool()
+            ? QList<int>{baud} : resolvedSerial().rates(baud);
+        startBaudCheck(port, rates, [this, port, generation](int rate, const QString&) {
+            if (generation != m_probeGeneration)
+                return;
+            if (rate > 0)
+                probeFinish(true, port, rate);
+            else
+                probeAdvance();
+        });
+        return;
+    }
 
     QTcpServer probe;
-    probe.listen(QHostAddress::LocalHost, 0);
+    if (!probe.listen(QHostAddress::LocalHost, 0)) {
+        probeAdvance();
+        return;
+    }
     const quint16 chosen = probe.serverPort();
     probe.close();
 
@@ -392,20 +459,17 @@ void RigController::probeNext()
                 probeAsk(generation, port, baud, chosen);
         });
     });
-    process->start(core::qsl::findRigctld(),
-                   {QStringLiteral("-m"), QString::number(m_rigModel),
-                    QStringLiteral("-r"), port,
-                    QStringLiteral("-s"), QString::number(baud),
-                    QStringLiteral("-T"), QStringLiteral("127.0.0.1"),
-                    QStringLiteral("-t"), QString::number(chosen)});
+    process->start(core::qsl::findRigctld(), localRigctldArguments(port, baud, chosen, true));
 }
 
-// Il tentativo e' andato male: si passa al prossimo, ma non da dentro il segnale che l'ha detto.
 void RigController::probeAdvance()
 {
     ++m_probeGeneration;
     ++m_probeIndex;
-    QTimer::singleShot(0, this, &RigController::probeNext);
+    QTimer::singleShot(0, this, [this, generation = m_probeGeneration] {
+        if (generation == m_probeGeneration)
+            probeNext();
+    });
 }
 
 void RigController::probeAsk(quint64 generation, const QString& port, int baud, quint16 tcpPort)
@@ -426,10 +490,15 @@ void RigController::probeAsk(quint64 generation, const QString& port, int baud, 
             if (ok && value > 100000)
                 hz = value;
         }
-        if (hz > 0) {
+        if (!m_probeBuffer.endsWith('\n') || !m_probeBuffer.contains("RPRT"))
+            return;
+        if (hz > 0 && m_probeBuffer.trimmed().endsWith("RPRT 0")) {
             ++m_probeGeneration;
-            QTimer::singleShot(0, this, [this, port, baud] { probeFinish(true, port, baud); });
-        } else if (m_probeBuffer.contains("RPRT")) {
+            QTimer::singleShot(0, this, [this, port, baud, current = m_probeGeneration] {
+                if (current == m_probeGeneration)
+                    probeFinish(true, port, baud);
+            });
+        } else {
             // Ha risposto, ma con un errore: la radio non e' qui.
             probeAdvance();
         }
@@ -460,27 +529,26 @@ void RigController::probeFinish(bool found, const QString& port, int baud)
     m_probeIndex = -1;
     m_probe.clear();
 
-    if (!found) {
-        if (m_ctx.activity) {
-            m_ctx.activity(QStringLiteral("CAT"),
-                           tr("The radio did not answer on any port. Check that it is on, that the "
-                              "CAT is enabled, and that no other program is holding the cable."),
-                           QStringLiteral("warning"));
-        }
+    if (!found || !canUseCatPort(port)) {
+        serialWarning(tr("The radio did not answer on any port. Check that it is on, that the "
+                         "CAT is enabled, and that no other program is holding the cable."));
         emit stateChanged();
         return;
     }
 
-    setSerialPort(port);
-    setBaud(baud);
-    setLink(QStringLiteral("serial"));
+    // Keep Auto in the profile. Reuse this verified speed exactly once.
+    m_serialPort = port;
+    m_link = QStringLiteral("serial");
+    QSettings().setValue(QStringLiteral("rig/serialPort"), port);
+    QSettings().setValue(QStringLiteral("rig/link"), m_link);
+    syncRadioProfile();
     if (m_ctx.activity) {
         m_ctx.activity(QStringLiteral("CAT"), tr("Radio found on %1 at %2 baud").arg(port).arg(baud),
                        QStringLiteral("success"));
     }
     m_enabled = true;
     QSettings().setValue(QStringLiteral("rig/enabled"), true);
-    connectNow();
+    connectWithBaud(baud);
     emit changed();
     emit stateChanged();
 }
@@ -518,11 +586,18 @@ void RigController::testPtt(int milliseconds)
                            QStringLiteral("warning"));
         return;
     }
-    m_rig->setPtt(true);
+    if (m_pttTestActive)
+        return;
+    m_pttTestActive = true;
+    auto* const testedRig = m_rig;
+    testedRig->setPtt(true);
     if (m_ctx.activity)
         m_ctx.activity(QStringLiteral("CAT"), tr("PTT on for a moment: the radio should transmit"),
                        QStringLiteral("info"));
-    QTimer::singleShot(qBound(100, milliseconds, 5000), this, [this] { m_rig->setPtt(false); });
+    QTimer::singleShot(qBound(100, milliseconds, 5000), this, [this, testedRig] {
+        testedRig->setPtt(false);
+        m_pttTestActive = false;
+    });
 }
 
 void RigController::setWpm(int wpm)
@@ -558,6 +633,7 @@ void RigController::overrideTci(const QString& address, int trx)
 
 void RigController::scheduleSerialRestart()
 {
+    invalidateSerialWork();
     if (!m_enabled || m_link != QLatin1String("serial"))
         return;
     if (!m_serialRestartTimer) {
@@ -573,26 +649,75 @@ void RigController::restartSerialNow()
 {
     if (!m_enabled || m_link != QLatin1String("serial"))
         return;
-    // Quello che era in attesa di un avvio precedente non vale piu'.
-    ++m_launchGeneration;
+    if (m_pttTestActive) {
+        scheduleSerialRestart();
+        return;
+    }
+    invalidateSerialWork();
     const quint64 generation = m_launchGeneration;
     m_hamlib.disconnectFromRig();
+    stopLocalDaemon([this, generation] {
+        if (generation == m_launchGeneration)
+            connectNow();
+    });
+}
+
+void RigController::stopLocalDaemon(std::function<void()> after)
+{
+    m_localPort = 0;
+    m_daemonStopping = false;
     if (m_rigctld && m_rigctld->state() != QProcess::NotRunning) {
-        // La seriale si libera solo quando rigctld e' finito: si aspetta senza fermare la finestra.
+        m_daemonStopping = true;
+        // Wait for the process to release its serial handle without blocking the UI.
         QProcess* process = m_rigctld.get();
-        process->disconnect();
-        connect(process, &QProcess::finished, this, [this, process, generation] {
+        process->disconnect(this);
+        connect(process, &QProcess::finished, this, [this, process, after = std::move(after)] {
             if (m_rigctld.get() != process)
                 return;
             m_rigctld.release()->deleteLater();
-            if (generation == m_launchGeneration)
-                connectNow();
+            m_daemonStopping = false;
+            if (after)
+                after();
         });
         process->kill();
         return;
     }
     m_rigctld.reset();
-    connectNow();
+    if (after)
+        after();
+}
+
+void RigController::invalidateSerialWork()
+{
+    ++m_launchGeneration;
+    ++m_probeGeneration;
+    m_awaitingFrequency = false;
+    m_openBaud = 0;
+    m_serialWarning.clear();
+    if (m_serialRestartTimer)
+        m_serialRestartTimer->stop();
+    const bool searching = probing() || checkingBaud();
+    m_probeIndex = -1;
+    m_probe.clear();
+    if (auto* check = std::exchange(m_baudProbe, nullptr))
+        check->cancel();
+    m_probeSocket.reset();
+    if (m_probeProcess) {
+        auto* process = m_probeProcess.release();
+        process->disconnect(this);
+        process->kill();
+        process->deleteLater();
+    }
+    if (searching)
+        emit stateChanged();
+}
+
+void RigController::cancelSerialSearch()
+{
+    if (!probing() && !checkingBaud())
+        return;
+    invalidateSerialWork();
+    emit changed();
 }
 
 void RigController::reconnectSerial()
@@ -611,8 +736,16 @@ void RigController::reconnectSerial()
 
 void RigController::connectNow()
 {
-    // Quello che era in attesa di un avvio precedente non vale piu'.
-    ++m_launchGeneration;
+    connectWithBaud(0);
+}
+
+void RigController::connectWithBaud(int verifiedBaud)
+{
+    invalidateSerialWork();
+    if (m_link != QLatin1String("serial") && m_rigctld) {
+        m_hamlib.disconnectFromRig();
+        stopLocalDaemon({});
+    }
     // Radio nuova, speranza nuova: finche' non dice di no, si prova.
     m_canKeyCw = true;
     // Hamlib's Yaesu keyer starts a radio memory with KY, independently of an
@@ -626,6 +759,7 @@ void RigController::connectNow()
             && m_pttType != QLatin1String("RIGMICDATA") ? QStringLiteral("TX0;") : QString());
     m_hamlib.setYaesuKeyerMemoryMode(directYaesuCwUsesKeyerMemory());
     m_hamlib.setRigModel(m_link == QLatin1String("serial") ? m_rigModel : 0);
+    m_hamlib.setSupportedModes(m_link == QLatin1String("serial") ? m_serialDefaults.modes : QStringList{});
     m_hamlib.setDataPtt(m_link == QLatin1String("serial") && m_rigModel == 2031 && m_pttType == QLatin1String("RIGDATA"));
     // A locally managed external PTT line cannot confirm physical receive.
     m_hamlib.setPttReadbackAvailable(m_link != QLatin1String("serial")
@@ -664,7 +798,7 @@ void RigController::connectNow()
         // rigctld parte su un processo a parte e la connessione segue quando e' pronto: la
         // finestra non aspetta (prima, a ogni modifica di una voce della radio, restava
         // ferma fino a 4 secondi + 0,6 ad ogni avvio).
-        startLocalRigctld();
+        startLocalRigctld(verifiedBaud);
         emit stateChanged();
         return;
     }
@@ -675,9 +809,16 @@ void RigController::connectNow()
 // La radio attaccata col cavo: DecoDXLog non parla la lingua di ogni radio, ma
 // Hamlib si'. Quindi si avvia rigctld su quella porta e gli si parla come
 // sempre — per chi opera, e' solo "COM5, questa radio".
-void RigController::startLocalRigctld()
+void RigController::startLocalRigctld(int verifiedBaud)
 {
     const quint64 generation = m_launchGeneration;
+    if (m_daemonStopping) {
+        stopLocalDaemon([this, generation, verifiedBaud] {
+            if (generation == m_launchGeneration)
+                startLocalRigctld(verifiedBaud);
+        });
+        return;
+    }
     // Gia' in piedi: basta collegarsi (aspettando che abbia finito di aprire la seriale, se e'
     // partito da poco).
     if (m_rigctld && m_rigctld->state() != QProcess::NotRunning) {
@@ -686,6 +827,7 @@ void RigController::startLocalRigctld()
         connectHamlibLater(generation, qMax<qint64>(0, kWarmupMs - age));
         return;
     }
+    m_hamlib.disconnectFromRig();
     const QString exe = core::qsl::findRigctld();
     if (exe.isEmpty()) {
         if (m_ctx.activity) {
@@ -694,14 +836,12 @@ void RigController::startLocalRigctld()
                               "use the network link"),
                            QStringLiteral("warning"));
         }
-        connectHamlibLater(generation, 0);
         return;
     }
     if (m_serialPort.isEmpty() || m_rigModel <= 0) {
         if (m_ctx.activity)
             m_ctx.activity(QStringLiteral("CAT"), tr("Pick the radio model and the serial port first"),
                            QStringLiteral("warning"));
-        connectHamlibLater(generation, 0);
         return;
     }
     // Una porta di un altro programma (di serie, quella di Decodium) non si apre:
@@ -716,36 +856,44 @@ void RigController::startLocalRigctld()
                               "of Decodium, or change the reservation there").arg(used),
                            QStringLiteral("warning"));
         }
-        connectHamlibLater(generation, 0);
+        return;
+    }
+    if (!canUseCatPort(m_serialPort)) {
+        serialWarning(tr("The CAT port is unavailable or assigned to the CW keyer."));
         return;
     }
     // L'app puo' avviare la radio prima che la pagina Impostazioni sia stata
     // aperta: in quel caso scopriamo qui le capacita', prima di costruire la
     // riga di comando, non solo quando la UI le deve visualizzare.
-    requestCapabilities([this, generation] {
+    requestCapabilities([this, generation, verifiedBaud] {
         if (generation == m_launchGeneration)
-            launchRigctld(generation);
+            prepareSerialConnection(generation, verifiedBaud);
     });
 }
 
 void RigController::launchRigctld(quint64 generation)
 {
+    if (generation != m_launchGeneration || !canUseCatPort(m_serialPort))
+        return;
     const QString exe = core::qsl::findRigctld();
     if (exe.isEmpty() || (m_rigctld && m_rigctld->state() != QProcess::NotRunning)) {
-        connectHamlibLater(generation, 0);
         return;
     }
 
     // Una porta TCP libera, cosi' due programmi non si pestano i piedi.
     QTcpServer probe;
-    probe.listen(QHostAddress::LocalHost, 0);
+    if (!probe.listen(QHostAddress::LocalHost, 0)) {
+        serialWarning(probe.errorString());
+        return;
+    }
     const quint16 chosen = probe.serverPort();
     probe.close();
 
-    m_host = QStringLiteral("127.0.0.1");
-    m_port = chosen;
+    // Never persist this ephemeral listener in a network profile.
+    m_localPort = chosen;
     m_rigctld = std::make_unique<QProcess>();
-    QStringList arguments = localRigctldArguments(m_serialPort, m_baud, chosen);
+    QStringList arguments = localRigctldArguments(m_serialPort, m_openBaud, chosen);
+    m_awaitingFrequency = m_openBaud > 0;
     const bool catDebug = qEnvironmentVariableIntValue("DECODXLOG_CAT_DIAGNOSTIC") > 0;
     if (catDebug) {
         arguments << QStringLiteral("-vvvv");
@@ -770,34 +918,49 @@ void RigController::launchRigctld(quint64 generation)
         }
     });
     connect(process, &QProcess::started, this, [this, generation] {
+        if (generation != m_launchGeneration)
+            return;
         if (m_ctx.activity) {
             m_ctx.activity(QStringLiteral("CAT"),
-                           tr("Hamlib started on %1 (model %2, %3 baud)")
-                               .arg(m_serialPort).arg(m_rigModel).arg(m_baud),
+                           m_openBaud ? tr("Hamlib started on %1 (model %2, %3 baud)")
+                                            .arg(m_serialPort).arg(m_rigModel).arg(m_openBaud)
+                                      : tr("Hamlib started on %1 (model %2)").arg(m_serialPort).arg(m_rigModel),
                            QStringLiteral("info"));
         }
         // Un attimo: rigctld apre la seriale e poi si mette in ascolto.
         m_rigctldClock.restart();
         connectHamlibLater(generation, 600);
     });
-    connect(process, &QProcess::errorOccurred, this, [this, process, generation](QProcess::ProcessError error) {
+    connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError error) {
         if (error != QProcess::FailedToStart || m_rigctld.get() != process)
             return;
-        if (m_ctx.activity)
-            m_ctx.activity(QStringLiteral("CAT"), tr("rigctld did not start"), QStringLiteral("warning"));
         m_rigctld.release()->deleteLater();
-        connectHamlibLater(generation, 0);
+        m_localPort = 0;
+        m_awaitingFrequency = false;
+        serialWarning(tr("rigctld did not start"));
+    });
+    connect(process, &QProcess::finished, this, [this, process, generation] {
+        if (m_rigctld.get() != process || m_launchGeneration != generation)
+            return;
+        ++m_launchGeneration; // cancel the delayed TCP connection too
+        m_awaitingFrequency = false;
+        m_localPort = 0;
+        m_rigctld.release()->deleteLater();
+        m_hamlib.disconnectFromRig();
+        serialWarning(tr("Hamlib stopped. Check the radio, port and serial settings."));
     });
     process->start(exe, arguments);
+    emit changed();
 }
 
 // La connessione a Hamlib, subito o fra un po': solo se nel frattempo nessuno ha ricominciato.
 void RigController::connectHamlibLater(quint64 generation, qint64 delayMs)
 {
     auto connectIfCurrent = [this, generation] {
-        if (generation != m_launchGeneration || m_rig != &m_hamlib)
+        if (generation != m_launchGeneration || m_rig != &m_hamlib || !m_localPort
+            || !m_rigctld || m_rigctld->state() != QProcess::Running)
             return;
-        m_hamlib.connectTo(m_host, static_cast<quint16>(m_port));
+        m_hamlib.connectTo(QStringLiteral("127.0.0.1"), m_localPort);
         emit stateChanged();
     };
     if (delayMs <= 0)
@@ -813,6 +976,7 @@ void RigController::setLink(const QString& link)
                               ? link : QStringLiteral("network");
     if (clean == m_link)
         return;
+    invalidateSerialWork();
     m_link = clean;
     QSettings().setValue(QStringLiteral("rig/link"), clean);
     if (m_enabled)
@@ -1011,6 +1175,9 @@ void RigController::setRigModel(int model)
         QSettings().setValue(QStringLiteral("rig/pttType"), m_pttType);
     }
     m_capabilitiesForModel = 0;
+    m_serialDefaults = {};
+    m_serialCapabilities.clear();
+    emit serialCapabilitiesChanged();
     QSettings().setValue(QStringLiteral("rig/model"), model);
     refreshSerialCapabilities();
     scheduleSerialRestart();
@@ -1021,7 +1188,7 @@ void RigController::setRigModel(int model)
 
 void RigController::setBaud(int baud)
 {
-    if (baud == m_baud || baud <= 0)
+    if (baud == m_baud || baud < 0)
         return;
     m_baud = baud;
     QSettings().setValue(QStringLiteral("rig/baud"), baud);
@@ -1040,127 +1207,39 @@ void RigController::refreshSerialCapabilities()
     requestCapabilities({});
 }
 
-// Le opzioni della seriale del modello scelto, da `rigctld -m N -L` su un processo a parte.
-// `then` parte quando le capacita' sono quelle del modello di adesso (subito, se gia' lo sono).
-void RigController::requestCapabilities(std::function<void()> then)
-{
-    if (then)
-        m_afterCapabilities.append(std::move(then));
-    auto flush = [this] {
-        const auto waiting = std::exchange(m_afterCapabilities, {});
-        for (const auto& f : waiting)
-            f();
-    };
-
-    if (m_rigModel <= 0) {
-        if (!m_serialCapabilities.isEmpty()) {
-            m_serialCapabilities.clear();
-            m_capabilitiesForModel = 0;
-            emit serialCapabilitiesChanged();
-        }
-        flush();
-        return;
-    }
-    if (m_capabilitiesForModel == m_rigModel) {
-        flush();
-        return;
-    }
-    // Una domanda e' gia' in volo: chi aspetta e' in coda, e al suo arrivo si guarda se
-    // il modello e' ancora quello.
-    if (m_capsProcess)
-        return;
-
-    const QString exe = core::qsl::findRigctld();
-    if (exe.isEmpty()) {
-        m_capabilitiesForModel = m_rigModel;
-        if (!m_serialCapabilities.isEmpty()) {
-            m_serialCapabilities.clear();
-            emit serialCapabilitiesChanged();
-        }
-        flush();
-        return;
-    }
-
-    m_capsModel = m_rigModel;
-    m_capsProcess = std::make_unique<QProcess>();
-    QProcess* process = m_capsProcess.get();
-    auto done = [this, process](const QStringList& capabilities) {
-        if (m_capsProcess.get() != process)
-            return;
-        m_capsProcess.release()->deleteLater();
-        if (m_capsModel == m_rigModel) {
-            QStringList unique = capabilities;
-            unique.removeDuplicates();
-            m_capabilitiesForModel = m_capsModel;
-            if (m_serialCapabilities != unique) {
-                m_serialCapabilities = unique;
-                emit serialCapabilitiesChanged();
-            }
-            const auto waiting = std::exchange(m_afterCapabilities, {});
-            for (const auto& f : waiting)
-                f();
-        } else {
-            // Nel frattempo e' stato scelto un altro modello: si chiede per quello.
-            requestCapabilities({});
-        }
-    };
-    connect(process, &QProcess::finished, this, [process, done](int, QProcess::ExitStatus) {
-        QStringList capabilities;
-        const QString text = QString::fromUtf8(process->readAllStandardOutput());
-        static const QRegularExpression name(QStringLiteral("^[a-z_]+$"));
-        for (const QString& line : text.split(QLatin1Char('\n'))) {
-            const int colon = line.indexOf(QLatin1Char(':'));
-            const QString key = line.left(colon).trimmed();
-            if (colon > 0 && name.match(key).hasMatch())
-                capabilities << key;
-        }
-        done(capabilities);
-    });
-    connect(process, &QProcess::errorOccurred, this, [done](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart)
-            done({});
-    });
-    // Un rigctld che non risponde non tiene in coda per sempre chi aspetta.
-    QTimer::singleShot(4000, this, [this, process, done] {
-        if (m_capsProcess.get() == process) {
-            process->disconnect();
-            process->kill();
-            done({});
-        }
-    });
-    process->start(exe, {QStringLiteral("-m"), QString::number(m_rigModel), QStringLiteral("-L")});
-}
-
-QStringList RigController::localRigctldArguments(const QString& port, int baud, quint16 tcpPort) const
+QStringList RigController::localRigctldArguments(const QString& port, int baud, quint16 tcpPort, bool search) const
 {
     QStringList arguments{QStringLiteral("-m"), QString::number(m_rigModel),
                           QStringLiteral("-r"), port,
-                          QStringLiteral("-s"), QString::number(baud),
                           QStringLiteral("-T"), QStringLiteral("127.0.0.1"),
                           QStringLiteral("-t"), QString::number(tcpPort)};
+    if (baud > 0)
+        arguments << QStringLiteral("-s") << QString::number(baud);
     auto addConfiguration = [&arguments, this](const QString& name, const QString& value,
                                                 const QString& defaultValue = QString()) {
         if (supportsSerialParameter(name) && !value.isEmpty() && value != defaultValue)
             arguments << QStringLiteral("-C") << (name + QLatin1Char('=') + value);
     };
-    if (m_share.enabled() && m_share.allowPtt())
+    if (!search && m_share.enabled() && m_share.allowPtt())
         arguments << core::sharedPttArguments(m_rigModel, m_pttType, m_serialCapabilities);
     addConfiguration(QStringLiteral("data_bits"), m_dataBits, QStringLiteral("Default"));
     addConfiguration(QStringLiteral("stop_bits"), m_stopBits, QStringLiteral("Default"));
     addConfiguration(QStringLiteral("serial_parity"), m_parity, QStringLiteral("Default"));
-    // Con RTS forzato il controllo di flusso hardware non puo' stare (Hamlib non apre la porta
-    // e DecoDXLog si collega e si scollega di continuo): si passa a «None».
-    addConfiguration(QStringLiteral("serial_handshake"), core::serialHandshakeFor(m_handshake, m_rtsState),
+    const QString rts = forceRtsAvailable() ? m_rtsState : QStringLiteral("Unset");
+    addConfiguration(QStringLiteral("serial_handshake"), core::serialHandshakeFor(m_handshake, rts),
                      QStringLiteral("Default"));
-    addConfiguration(QStringLiteral("dtr_state"), m_dtrState, QStringLiteral("Unset"));
-    addConfiguration(QStringLiteral("rts_state"), m_rtsState, QStringLiteral("Unset"));
     if (supportsSerialParameter(QStringLiteral("civaddr")) && !m_civAddress.isEmpty())
-        arguments << QStringLiteral("-c") << m_civAddress;
+        arguments << QStringLiteral("-c") << QString::number(resolvedSerial().civ);
+    if (search)
+        return arguments;
+    if (forceDtrAvailable())
+        addConfiguration(QStringLiteral("dtr_state"), m_dtrState, QStringLiteral("Unset"));
+    addConfiguration(QStringLiteral("rts_state"), rts, QStringLiteral("Unset"));
     // Il PTT su un'altra porta: e' il caso di tante stazioni, dove il CAT sta
     // su una COM e il PTT alza RTS o DTR sull'altra.
     if (m_pttType != QLatin1String("RIG") && !m_pttType.isEmpty()) {
         arguments << QStringLiteral("-P") << (m_pttType == QLatin1String("RIGDATA") ? QStringLiteral("RIGMICDATA") : m_pttType);
-        if (m_pttType != QLatin1String("RIGDATA") && !m_pttPort.isEmpty())
+        if ((m_pttType == QLatin1String("DTR") || m_pttType == QLatin1String("RTS")) && !m_pttPort.isEmpty())
             arguments << QStringLiteral("-p") << m_pttPort;
     }
     return arguments;
@@ -1283,6 +1362,7 @@ void RigController::applyRadioProfile(const QVariantMap& profile)
 {
     if (profile.isEmpty())
         return;
+    invalidateSerialWork();
     const bool reconnect = m_enabled && !m_initializing;
     const bool restartAudio = profile.value(QStringLiteral("audioInput"), m_audioInput).toString()
                                   != m_audioInput
@@ -1295,6 +1375,8 @@ void RigController::applyRadioProfile(const QVariantMap& profile)
         m_flrig.disconnectFromRig();
         m_omniRig.disconnectFromRig();
         stopChildProcess(m_rigctld);
+        m_localPort = 0;
+        m_daemonStopping = false;
     }
 
     m_applyingRadioProfile = true;
@@ -1321,7 +1403,7 @@ void RigController::applyRadioProfile(const QVariantMap& profile)
     m_omniRigNumber = value(QStringLiteral("omniRigNumber"), m_omniRigNumber).toInt() == 2 ? 2 : 1;
     m_serialPort = value(QStringLiteral("serialPort"), m_serialPort).toString().trimmed();
     m_rigModel = qMax(0, value(QStringLiteral("rigModel"), m_rigModel).toInt());
-    m_baud = qMax(1, value(QStringLiteral("baud"), m_baud).toInt());
+    m_baud = qMax(0, value(QStringLiteral("baud"), m_baud).toInt());
     m_dataBits = value(QStringLiteral("dataBits"), m_dataBits).toString();
     m_stopBits = value(QStringLiteral("stopBits"), m_stopBits).toString();
     m_parity = value(QStringLiteral("parity"), m_parity).toString();
@@ -1348,6 +1430,7 @@ void RigController::applyRadioProfile(const QVariantMap& profile)
     core::setLeaveDecodiumPort(value(QStringLiteral("leaveDecodiumPort"), leaveDecodiumPort()).toBool());
     m_capabilitiesForModel = 0;
     m_serialCapabilities.clear();
+    m_serialDefaults = {};
     m_applyingRadioProfile = false;
     writeLegacyRadioSettings();
     if (restartAudio && m_decoderOn) {
@@ -1361,6 +1444,8 @@ void RigController::applyRadioProfile(const QVariantMap& profile)
     emit stateChanged();
     if (reconnect)
         connectNow();
+    else if (!m_initializing && m_link == QLatin1String("serial"))
+        refreshSerialCapabilities();
 }
 
 void RigController::syncRadioProfile()
@@ -1442,7 +1527,13 @@ void RigController::loadRigModels()
             if (clean.isEmpty() || !clean.at(0).isDigit())
                 continue;
             const int id = clean.section(QLatin1Char(' '), 0, 0).toInt();
-            const QString rest = clean.section(QLatin1Char(' '), 1).simplified();
+            // The version, stability and C constant in rigctld -l are not
+            // part of the radio's name and can displace it in editable boxes.
+            static const QRegularExpression columns(QStringLiteral(R"(\s{2,})"));
+            const auto fields = line.trimmed().split(columns);
+            const QString rest = fields.size() >= 3
+                ? (fields[1] + QLatin1Char(' ') + fields[2]).simplified()
+                : clean.section(QLatin1Char(' '), 1).simplified();
             if (id > 0 && !rest.isEmpty()) {
                 models << QVariantMap{{QStringLiteral("id"), id},
                                       {QStringLiteral("name"), QStringLiteral("%1 — %2").arg(id).arg(rest.left(40))}};
@@ -2022,7 +2113,9 @@ void RigController::stopAudio()
 
 void RigController::disconnectNow()
 {
+    invalidateSerialWork();
     m_rig->disconnectFromRig();
+    stopLocalDaemon({});
     emit stateChanged();
 }
 
@@ -2199,14 +2292,8 @@ void RigController::shutdown()
         link->disconnectFromRig();
     }
 
-    if (m_probeSocket)
-        m_probeSocket->abort();
-    m_probeSocket.reset();
-    m_probe.clear();
-    m_probeIndex = -1;
-    ++m_launchGeneration;
-    ++m_probeGeneration;
     stopChildProcess(m_probeProcess);
+    invalidateSerialWork();
     stopChildProcess(m_modelsProcess);
     stopChildProcess(m_capsProcess);
     stopChildProcess(m_rigctld);
@@ -2264,6 +2351,7 @@ void RigController::setKeyerPort(const QString& port)
         if (!clean.isEmpty()) enableKeyerAfterReview();
         return;
     }
+    cancelSerialSearch();
     m_keyerPort = clean;
     QSettings settings; settings.setValue(QStringLiteral("rig/keyerPort"), m_keyerPort);
     if (!clean.isEmpty()) settings.setValue(QStringLiteral("rig/keyerAutoOpen"),true);

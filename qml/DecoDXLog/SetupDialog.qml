@@ -617,6 +617,7 @@ DialogFrame {
     }
 
     function apply() {
+        radioPage.commitPorts()
         setupMacros.commit()
         const port = parseInt(portField.text)
         const n1mm = parseInt(n1mmField.text)
@@ -777,6 +778,62 @@ DialogFrame {
         wrapMode: Text.Wrap
         color: Theme.textSecondary
         font.pixelSize: 12
+    }
+    // StyledComboBox assigns currentIndex when a row is clicked. Re-sync after
+    // profile changes and asynchronous model updates without saving a selection.
+    component RigChoice: StyledComboBox {
+        required property var values
+        required property var settingValue
+        function syncChoice() { currentIndex = values.indexOf(settingValue) }
+        onSettingValueChanged: syncChoice()
+        onModelChanged: Qt.callLater(syncChoice)
+        Component.onCompleted: syncChoice()
+    }
+    component RigPortBox: StyledComboBox {
+        id: portBox
+        required property string configuredPort
+        signal portSelected(string port)
+        property bool edited: false
+        popupMinimumWidth: 380
+        editable: true
+        function syncPort() {
+            edited = false
+            currentIndex = model.indexOf(configuredPort)
+            // A saved port can be unplugged or reserved. Show it without
+            // adding it to the list of available devices.
+            editText = configuredPort
+        }
+        function commit() {
+            if (!edited)
+                return
+            edited = false
+            portSelected(editText.trim())
+            syncPort()
+        }
+        onModelChanged: Qt.callLater(syncPort)
+        onConfiguredPortChanged: syncPort()
+        Component.onCompleted: syncPort()
+        onActivated: function(index) {
+            if (index >= 0 && index < model.length) {
+                edited = false
+                portSelected(model[index])
+            }
+        }
+        Connections {
+            target: portBox.contentItem
+            function onTextEdited() { portBox.edited = true }
+            function onEditingFinished() { portBox.commit() }
+        }
+    }
+    component RigLineBox: RigChoice {
+        required property bool canForce
+        required property string owner
+        Layout.preferredWidth: 144
+        values: ["Unset", "ON", "OFF"]
+        model: [qsTr("Driver"), qsTr("On"), qsTr("Off")]
+        enabled: canForce
+        displayText: canForce ? currentText : owner === "ptt" ? qsTr("PTT")
+                     : owner === "flow" ? qsTr("RTS/CTS") : qsTr("Driver")
     }
     body: ColumnLayout {
         spacing: 0
@@ -3121,7 +3178,33 @@ DialogFrame {
 
                 //  Radio (CAT)
                 ColumnLayout {
+                    id: radioPage
                     spacing: 10
+                    readonly property bool searching: decolog.rig.checkingBaud || decolog.rig.probing
+                    readonly property bool linePtt: decolog.rig.pttType === "RTS" || decolog.rig.pttType === "DTR"
+                    readonly property string reservations: decolog.rig.reservedPorts + "|" + decolog.rig.leaveDecodiumPort
+                    property var availablePorts: []
+                    property string decodiumPort: ""
+                    function commitPorts() {
+                        if (decolog.rig.link !== "serial")
+                            return
+                        serialPortBox.commit()
+                        pttPortBox.commit()
+                    }
+                    function toggleSearch() {
+                        if (searching) {
+                            decolog.rig.cancelSerialSearch()
+                        } else {
+                            commitPorts()
+                            decolog.rig.probeRadio()
+                        }
+                    }
+                    function refreshPorts() {
+                        availablePorts = decolog.rig.freshSerialPorts()
+                        decodiumPort = decolog.rig.decodiumCatPort()
+                    }
+                    onVisibleChanged: if (visible) refreshPorts()
+                    onReservationsChanged: if (visible) Qt.callLater(refreshPorts)
 
                     SectionTitle {
                         text: decolog.rig.link === "tci" ? qsTr("Radio via TCI")
@@ -3228,107 +3311,134 @@ DialogFrame {
                         }
                         LabeledField {
                             label: qsTr("How")
-                            StyledComboBox {
+                            RigChoice {
                                 Layout.preferredWidth: 270
-                                readonly property var ids: decolog.rig.omniRigAvailable ? ["network", "serial", "tci", "flrig", "omnirig"]
-                                                                                        : ["network", "serial", "tci", "flrig"]
+                                values: decolog.rig.omniRigAvailable ? ["network", "serial", "tci", "flrig", "omnirig"]
+                                                                    : ["network", "serial", "tci", "flrig"]
                                 model: [qsTr("rigctld already running"), qsTr("Serial cable to the radio"),
                                         qsTr("TCI (SDR, as in Decodium)"), qsTr("flrig (XML-RPC)")]
                                        .concat(decolog.rig.omniRigAvailable ? [qsTr("OmniRig")] : [])
-                                currentIndex: Math.max(0, ids.indexOf(decolog.rig.link))
-                                onActivated: decolog.rig.link = ids[currentIndex]
+                                settingValue: decolog.rig.link
+                                onActivated: decolog.rig.link = values[currentIndex]
                             }
                         }
                     }
 
-                    //  La radio sul cavo: si scelgono modello, porta e velocita',
-                    //  e rigctld lo avvia DecoDXLog.
                     RowLayout {
                         spacing: 12
+                        Layout.fillWidth: true
                         visible: decolog.rig.link === "serial"
                         LabeledField {
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 310
                             label: qsTr("Radio (Hamlib)")
-                            StyledComboBox {
+                            RigChoice {
                                 id: modelBox
-                                Layout.preferredWidth: 320
+                                Layout.fillWidth: true
+                                popupMinimumWidth: 350
                                 mono: false
                                 editable: true
-                                // L'elenco arriva da Hamlib su un processo a parte: la finestra non
-                                // lo aspetta, e quando e' pronto la lista si riempie da sola.
                                 readonly property var models: decolog.rig.rigModelList
+                                values: models.map(m => m.id)
                                 model: models.map(m => m.name)
-                                onActivated: decolog.rig.rigModel = models[currentIndex].id
-                                function syncIndex() {
-                                    for (let i = 0; i < models.length; ++i) {
-                                        if (models[i].id === decolog.rig.rigModel) {
-                                            currentIndex = i
-                                            break
-                                        }
-                                    }
+                                settingValue: decolog.rig.rigModel
+                                onActivated: function(index) {
+                                    if (index >= 0 && index < values.length)
+                                        decolog.rig.rigModel = values[index]
                                 }
-                                onModelsChanged: Qt.callLater(syncIndex)
-                                Component.onCompleted: {
-                                    syncIndex()
-                                    // Hamlib descrive le opzioni disponibili modello per modello.
-                                    Qt.callLater(decolog.rig.refreshSerialCapabilities)
-                                }
+                                Component.onCompleted: Qt.callLater(decolog.rig.refreshSerialCapabilities)
                             }
                         }
                         LabeledField {
+                            Layout.fillWidth: false
+                            Layout.preferredWidth: 246
                             label: qsTr("Serial port")
-                            StyledComboBox {
+                            RigPortBox {
                                 id: serialPortBox
-                                Layout.preferredWidth: 140
-                                popupMinimumWidth: 380
-                                editable: true
-                                model: decolog.rig.serialPorts()
-                                // La porta scelta si scrive solo quando la
-                                // sceglie l'operatore: legandola al testo si
-                                // riscriveva da sola sulla prima della lista
-                                // appena si apriva la pagina, e la radio
-                                // finiva sulla porta sbagliata.
-                                Component.onCompleted: editText = decolog.rig.serialPort
-                                onActivated: decolog.rig.serialPort = currentText
-                                onEditTextChanged: if (activeFocus) decolog.rig.serialPort = editText
-                                Connections {
-                                    target: decolog.rig
-                                    function onChanged() {
-                                        if (!serialPortBox.activeFocus)
-                                            serialPortBox.editText = decolog.rig.serialPort
-                                    }
-                                }
+                                Layout.fillWidth: true
+                                model: radioPage.availablePorts
+                                configuredPort: decolog.rig.serialPort
+                                onPortSelected: port => decolog.rig.serialPort = port
                             }
                         }
                         LabeledField {
+                            Layout.fillWidth: false
+                            Layout.preferredWidth: 118
                             label: qsTr("Baud")
-                            StyledComboBox {
-                                Layout.preferredWidth: 110
-                                readonly property var speeds: [4800, 9600, 19200, 38400, 57600, 115200]
-                                model: speeds.map(String)
-                                currentIndex: Math.max(0, speeds.indexOf(decolog.rig.baud))
-                                onActivated: decolog.rig.baud = speeds[currentIndex]
+                            RigChoice {
+                                id: baudBox
+                                Layout.fillWidth: true
+                                values: {
+                                    const rates = [0, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200]
+                                    const saved = decolog.rig.baud
+                                    if (saved > 0 && rates.indexOf(saved) < 0)
+                                        rates.push(saved)
+                                    return rates
+                                }
+                                model: values.map(rate => rate === 0 ? qsTr("Auto") : String(rate))
+                                settingValue: decolog.rig.baud
+                                onActivated: decolog.rig.baud = values[currentIndex]
                             }
                         }
                     }
-
-                    //  Le modifiche alla seriale si applicano da sole un attimo dopo; qui si
-                    //  collega subito, o si lascia cercare la radio.
-                    RowLayout {
-                        spacing: 12
+                    Note {
+                        visible: decolog.rig.link === "serial" && text.length > 0
+                        text: decolog.rig.serialDefaultsSummary
+                        color: Theme.textPrimary
+                        textFormat: Text.PlainText
+                    }
+                    Note {
+                        visible: decolog.rig.link === "serial" && text.length > 0
+                        text: decolog.rig.baudRateWarning
+                        color: Theme.warningColor
+                        textFormat: Text.PlainText
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 0
+                        spacing: 10
                         visible: decolog.rig.link === "serial"
                         GlassButton {
                             text: qsTr("Connect now")
                             tone: Theme.primaryColor
-                            onClicked: decolog.rig.reconnectSerial()
+                            enabled: !radioPage.searching
+                            onClicked: {
+                                radioPage.commitPorts()
+                                decolog.rig.reconnectSerial()
+                            }
                         }
                         GlassButton {
-                            text: decolog.rig.probing ? qsTr("Looking…") : qsTr("Find the radio")
-                            enabled: !decolog.rig.probing
-                            onClicked: decolog.rig.probeRadio()
+                            text: radioPage.searching ? qsTr("Cancel search") : qsTr("Find the radio")
+                            tone: radioPage.searching ? Theme.warningColor : Theme.accentColor
+                            onClicked: radioPage.toggleSearch()
                         }
+                        GlassButton {
+                            text: qsTr("Refresh ports")
+                            enabled: !radioPage.searching
+                            onClicked: {
+                                radioPage.commitPorts()
+                                radioPage.refreshPorts()
+                            }
+                        }
+                        GlassButton {
+                            text: qsTr("Restore serial defaults")
+                            enabled: !radioPage.searching && !decolog.rig.radioProfiles.recoveryRequired
+                            onClicked: decolog.rig.resetSerialDefaults()
+                        }
+                    }
+                    RowLayout {
+                        visible: decolog.rig.link === "serial"
+                        spacing: 10
                         Pill {
-                            text: decolog.rig.connected ? qsTr("radio connected") : qsTr("radio not connected")
-                            tone: decolog.rig.connected ? Theme.accentColor : Theme.warningColor
+                            text: decolog.rig.checkingBaud ? qsTr("Checking baud rate…")
+                                  : decolog.rig.probing ? qsTr("Looking for the radio…")
+                                  : decolog.rig.connected ? qsTr("radio connected") : qsTr("radio not connected")
+                            tone: decolog.rig.connected && !radioPage.searching ? Theme.accentColor : Theme.warningColor
+                        }
+                        Note {
+                            text: radioPage.searching ? decolog.rig.serialSearchStatus
+                                  : qsTr("Auto checks the selected port. Find the radio searches the available ports.")
+                            textFormat: Text.PlainText
                         }
                     }
 
@@ -3336,8 +3446,8 @@ DialogFrame {
                     //  DecoDXLog prende quella di Decodium, Decodium resta senza radio.
                     ToggleSwitch {
                         visible: decolog.rig.link === "serial"
-                        text: decolog.rig.decodiumCatPort().length > 0
-                              ? qsTr("Never open the port Decodium uses for the CAT (%1)").arg(decolog.rig.decodiumCatPort())
+                        text: radioPage.decodiumPort.length > 0
+                              ? qsTr("Never open the port Decodium uses for the CAT (%1)").arg(radioPage.decodiumPort)
                               : qsTr("Never open the port Decodium uses for the CAT")
                         checked: decolog.rig.leaveDecodiumPort
                         onToggled: decolog.rig.leaveDecodiumPort = checked
@@ -3350,7 +3460,7 @@ DialogFrame {
                             StyledTextField {
                                 Layout.preferredWidth: 260
                                 placeholderText: qsTr("for instance COM5, COM9")
-                                Component.onCompleted: text = decolog.rig.reservedPorts
+                                text: decolog.rig.reservedPorts
                                 onEditingFinished: decolog.rig.reservedPorts = text
                             }
                         }
@@ -3375,35 +3485,25 @@ DialogFrame {
                         visible: decolog.rig.link === "serial"
                         LabeledField {
                             label: qsTr("PTT")
-                            StyledComboBox {
+                            RigChoice {
                                 Layout.preferredWidth: 220
-                                readonly property var kinds: ["RIG", "RTS", "DTR", "NONE"].concat(decolog.rig.rigModel === 2031 ? ["RIGDATA"] : [])
+                                values: ["RIG", "RTS", "DTR", "NONE"].concat(decolog.rig.rigModel === 2031 ? ["RIGDATA"] : [])
                                 model: [qsTr("The CAT itself (RIG)"), qsTr("RTS on another port"),
                                         qsTr("DTR on another port"), qsTr("None")]
                                        .concat(decolog.rig.rigModel === 2031 ? [qsTr("CAT DATA SEND (USB/ACC2)")] : [])
-                                currentIndex: Math.max(0, kinds.indexOf(decolog.rig.pttType))
-                                onActivated: decolog.rig.pttType = kinds[currentIndex]
+                                settingValue: decolog.rig.pttType
+                                onActivated: decolog.rig.pttType = values[currentIndex]
                             }
                         }
                         LabeledField {
                             label: qsTr("PTT port")
-                            StyledComboBox {
+                            RigPortBox {
                                 id: pttPortBox
-                                Layout.preferredWidth: 140
-                                popupMinimumWidth: 380
-                                editable: true
-                                enabled: decolog.rig.pttType === "RTS" || decolog.rig.pttType === "DTR"
-                                model: decolog.rig.serialPorts()
-                                Component.onCompleted: editText = decolog.rig.pttPort
-                                onActivated: decolog.rig.pttPort = currentText
-                                onEditTextChanged: if (activeFocus) decolog.rig.pttPort = editText
-                                Connections {
-                                    target: decolog.rig
-                                    function onChanged() {
-                                        if (!pttPortBox.activeFocus)
-                                            pttPortBox.editText = decolog.rig.pttPort
-                                    }
-                                }
+                                Layout.preferredWidth: 200
+                                enabled: radioPage.linePtt
+                                model: radioPage.availablePorts
+                                configuredPort: decolog.rig.pttPort
+                                onPortSelected: port => decolog.rig.pttPort = port
                             }
                         }
                         GlassButton {
@@ -3411,7 +3511,7 @@ DialogFrame {
                             Layout.bottomMargin: 2
                             text: qsTr("Test the PTT")
                             tone: Theme.warningColor
-                            enabled: decolog.rig.connected
+                            enabled: decolog.rig.connected && !radioPage.searching
                             onClicked: decolog.rig.testPtt(900)
                         }
                     }
@@ -3432,51 +3532,51 @@ DialogFrame {
                         visible: decolog.rig.link === "serial" && decolog.rig.serialCapabilities.length > 0
                         SectionTitle { text: qsTr("Advanced serial parameters") }
                         Note {
-                            text: qsTr("Leave a value at Default to let the radio driver choose it. DTR/RTS here are fixed line states, not the separate PTT selection above.")
+                            text: qsTr("Default uses the radio driver settings. DTR and RTS can be set manually when the line is free. PTT and hardware flow control take priority.")
                         }
                         RowLayout {
                             spacing: 12
-                            visible: decolog.rig.serialCapabilities.indexOf("data_bits") >= 0
                             LabeledField {
+                                visible: decolog.rig.serialCapabilities.indexOf("data_bits") >= 0
                                 label: qsTr("Data bits")
-                                StyledComboBox {
+                                RigChoice {
                                     Layout.preferredWidth: 110
-                                    readonly property var values: ["Default", "8", "7"]
+                                    values: ["Default", "8", "7"]
                                     model: values
-                                    currentIndex: Math.max(0, values.indexOf(decolog.rig.dataBits))
+                                    settingValue: decolog.rig.dataBits
                                     onActivated: decolog.rig.dataBits = values[currentIndex]
                                 }
                             }
                             LabeledField {
                                 visible: decolog.rig.serialCapabilities.indexOf("stop_bits") >= 0
                                 label: qsTr("Stop bits")
-                                StyledComboBox {
+                                RigChoice {
                                     Layout.preferredWidth: 110
-                                    readonly property var values: ["Default", "1", "2"]
+                                    values: ["Default", "1", "2"]
                                     model: values
-                                    currentIndex: Math.max(0, values.indexOf(decolog.rig.stopBits))
+                                    settingValue: decolog.rig.stopBits
                                     onActivated: decolog.rig.stopBits = values[currentIndex]
                                 }
                             }
                             LabeledField {
                                 visible: decolog.rig.serialCapabilities.indexOf("serial_parity") >= 0
                                 label: qsTr("Parity")
-                                StyledComboBox {
+                                RigChoice {
                                     Layout.preferredWidth: 130
-                                    readonly property var values: ["Default", "None", "Even", "Odd", "Mark", "Space"]
+                                    values: ["Default", "None", "Even", "Odd", "Mark", "Space"]
                                     model: values
-                                    currentIndex: Math.max(0, values.indexOf(decolog.rig.parity))
+                                    settingValue: decolog.rig.parity
                                     onActivated: decolog.rig.parity = values[currentIndex]
                                 }
                             }
                             LabeledField {
                                 visible: decolog.rig.serialCapabilities.indexOf("serial_handshake") >= 0
                                 label: qsTr("Handshake")
-                                StyledComboBox {
+                                RigChoice {
                                     Layout.preferredWidth: 145
-                                    readonly property var values: ["Default", "None", "XONXOFF", "Hardware"]
+                                    values: ["Default", "None", "XONXOFF", "Hardware"]
                                     model: values
-                                    currentIndex: Math.max(0, values.indexOf(decolog.rig.handshake))
+                                    settingValue: decolog.rig.handshake
                                     onActivated: decolog.rig.handshake = values[currentIndex]
                                 }
                             }
@@ -3498,22 +3598,20 @@ DialogFrame {
                             LabeledField {
                                 visible: decolog.rig.serialCapabilities.indexOf("dtr_state") >= 0
                                 label: qsTr("DTR state")
-                                StyledComboBox {
-                                    Layout.preferredWidth: 120
-                                    readonly property var values: ["Unset", "ON", "OFF"]
-                                    model: values
-                                    currentIndex: Math.max(0, values.indexOf(decolog.rig.dtrState))
+                                RigLineBox {
+                                    canForce: decolog.rig.forceDtrAvailable
+                                    owner: decolog.rig.dtrOwner
+                                    settingValue: decolog.rig.dtrState
                                     onActivated: decolog.rig.dtrState = values[currentIndex]
                                 }
                             }
                             LabeledField {
                                 visible: decolog.rig.serialCapabilities.indexOf("rts_state") >= 0
                                 label: qsTr("RTS state")
-                                StyledComboBox {
-                                    Layout.preferredWidth: 120
-                                    readonly property var values: ["Unset", "ON", "OFF"]
-                                    model: values
-                                    currentIndex: Math.max(0, values.indexOf(decolog.rig.rtsState))
+                                RigLineBox {
+                                    canForce: decolog.rig.forceRtsAvailable
+                                    owner: decolog.rig.rtsOwner
+                                    settingValue: decolog.rig.rtsState
                                     onActivated: decolog.rig.rtsState = values[currentIndex]
                                 }
                             }
@@ -3544,16 +3642,16 @@ DialogFrame {
                             Layout.bottomMargin: 2
                             text: qsTr("Connect now")
                             tone: Theme.primaryColor
+                            enabled: !radioPage.searching
                             onClicked: decolog.rig.connectNow()
                         }
                         // Se non si sa quale porta e' quella giusta, la cerca lui.
                         GlassButton {
                             Layout.alignment: Qt.AlignBottom
                             Layout.bottomMargin: 2
-                            text: decolog.rig.probing ? qsTr("Looking…") : qsTr("Find the radio")
-                            tone: Theme.accentColor
-                            enabled: !decolog.rig.probing
-                            onClicked: decolog.rig.probeRadio()
+                            text: radioPage.searching ? qsTr("Cancel search") : qsTr("Find the radio")
+                            tone: radioPage.searching ? Theme.warningColor : Theme.accentColor
+                            onClicked: radioPage.toggleSearch()
                         }
                     }
                     // TCI: il WebSocket del programma della radio (ExpertSDR,

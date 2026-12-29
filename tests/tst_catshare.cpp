@@ -73,24 +73,58 @@ private slots:
             if ((ip >> 24) == 10 || (ip >> 20) == 0xAC1 || (ip >> 16) == 0xC0A8) { address = candidate; break; }
         }
         if (address.isNull()) QSKIP("No private IPv4 interface available");
-        FakeRig rig; CatShare share; share.setRigProvider([&] { return &rig; });
+        FakeRig rig;
+        CatShare share;
+        share.setRigProvider([&] { return &rig; });
+
+        auto checkLocalOnly = [&] {
+            auto* server = share.findChild<QTcpServer*>();
+            QVERIFY(server && server->isListening());
+            QCOMPARE(server->serverAddress(), QHostAddress(QHostAddress::LocalHost));
+
+            QTcpSocket local;
+            local.connectToHost(QHostAddress::LocalHost, server->serverPort());
+            QVERIFY(local.waitForConnected(1000));
+            local.write("f\n");
+            QTRY_VERIFY(local.canReadLine());
+            QCOMPARE(local.readAll(), QByteArray("14074000\n"));
+            QCOMPARE(share.clientCount(), 1);
+
+            // On macOS Qt can briefly report Connected before delivering the
+            // refusal. Require the socket to close without a CAT session.
+            QSignalSpy accepted(server, &QTcpServer::newConnection);
+            QTcpSocket outside;
+            QSignalSpy data(&outside, &QIODevice::readyRead);
+            outside.connectToHost(address, server->serverPort());
+            if (outside.waitForConnected(1000))
+                outside.write("f\n");
+            QTRY_COMPARE_WITH_TIMEOUT(outside.state(), QAbstractSocket::UnconnectedState, 1000);
+            QVERIFY(accepted.isEmpty());
+            QVERIFY(data.isEmpty());
+            QCOMPARE(outside.bytesAvailable(), 0);
+            QCOMPARE(share.clientCount(), 1);
+        };
+
         QVERIFY(share.configure(true, 0, true, true));
-        const auto server = share.findChild<QTcpServer*>();
-        QTcpSocket local; local.connectToHost(QHostAddress::LocalHost, server->serverPort());
-        QVERIFY(local.waitForConnected(1000));
-        QTcpSocket remoteBefore; remoteBefore.connectToHost(address, server->serverPort());
-        QVERIFY(!remoteBefore.waitForConnected(1000));
+        checkLocalOnly();
         QVERIFY(share.configure(true, 0, true, true, true));
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        QTcpSocket remoteAfter; remoteAfter.connectToHost(address, share.findChild<QTcpServer*>()->serverPort());
-        QVERIFY(remoteAfter.waitForConnected(1000));
-        remoteAfter.write("f\n");
-        QByteArray response; QTRY_VERIFY((response += remoteAfter.readAll()).contains('\n'));
-        QCOMPARE(response, QByteArray("14074000\n"));
+        auto* server = share.findChild<QTcpServer*>();
+        QVERIFY(server && server->isListening());
+        QCOMPARE(server->serverAddress(), QHostAddress(QHostAddress::AnyIPv4));
+        QTcpSocket remote;
+        remote.connectToHost(address, server->serverPort());
+        QVERIFY(remote.waitForConnected(1000));
+        remote.write("f\n");
+        QTRY_VERIFY(remote.canReadLine());
+        QCOMPARE(remote.readAll(), QByteArray("14074000\n"));
+        QCOMPARE(share.clientCount(), 1);
+
         QVERIFY(share.configure(true, 0, true, true, false));
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        QTcpSocket remoteDisabled; remoteDisabled.connectToHost(address, share.findChild<QTcpServer*>()->serverPort());
-        QVERIFY(!remoteDisabled.waitForConnected(1000));
+        QTRY_COMPARE(remote.state(), QAbstractSocket::UnconnectedState);
+        QCOMPARE(share.clientCount(), 0);
+        checkLocalOnly();
     }
     void protocol()
     {
@@ -122,6 +156,18 @@ private slots:
         QCOMPARE(rig.hz, qint64(14074000));
         QVERIFY(share.handleLine("q").isNull());
         QCOMPARE(share.handleLine("\\foo"), QString("RPRT -11\n"));
+    }
+
+    void nonHamlibModeHandlingIsUnchanged()
+    {
+        FakeRig rig;
+        CatShare share;
+        share.setRigProvider([&rig] { return &rig; });
+        share.configure(false, 4533, true, false);
+        QCOMPARE(share.handleLine("M PKTLSB 0"), QString("RPRT 0\n"));
+        QCOMPARE(rig.m, QString("PKTLSB"));
+        QCOMPARE(share.handleLine("M DATA-L 0"), QString("RPRT 0\n"));
+        QCOMPARE(rig.m, QString("USB")); // Existing unknown-mode policy.
     }
 
     void controlAndPtt()
